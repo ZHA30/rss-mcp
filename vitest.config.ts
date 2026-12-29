@@ -18,8 +18,5 @@ export default defineConfig(async () => {
         },
       }),
     ],
-    test: {
-      setupFiles: ['./test/apply-migrations.ts'],
-    },
   };
 });

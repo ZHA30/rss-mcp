@@ -5,6 +5,7 @@ import { bearerAuthMiddleware, verifyFeedAccess } from './auth/bearer';
 import { createMcpServer } from './mcp/server';
 import { getChannel, listChannelsLite } from './db/channels';
 import { listItems } from './db/items';
+import { ensureSchema } from './db/schema';
 import { renderRssXml } from './feed/rss';
 import { renderJsonFeed } from './feed/json-feed';
 import { renderOpml } from './feed/opml';
@@ -66,6 +67,7 @@ app.on(['GET', 'HEAD'], '/favicon.svg', (c) => {
 
 // Stateless Streamable HTTP MCP endpoint
 app.all('/mcp', bearerAuthMiddleware, async (c) => {
+  await ensureSchema(c.env.DB);
   const origin = new URL(c.req.url).origin;
   const ctx = getExecutionCtx(c);
   const server = createMcpServer(c.env, origin, ctx);
@@ -106,6 +108,7 @@ app.on(['GET', 'HEAD'], '/opml.xml', async (c) => {
   const tag = c.req.query('tag')?.trim() || undefined;
   const groupByTag = c.req.query('group_by') === 'tag';
 
+  await ensureSchema(c.env.DB);
   const channels = await listChannelsLite(c.env.DB, { status, tag });
   const origin = new URL(c.req.url).origin;
   const body = renderOpml(channels, origin, c.env.FEED_TOKEN!.trim(), { groupByTag });
@@ -123,6 +126,7 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
   const slug = match[1]!;
   const format = match[2] as 'xml' | 'json';
 
+  await ensureSchema(c.env.DB);
   const channel = await getChannel(c.env.DB, slug);
   if (!channel || channel.status === 'archived') {
     return c.text('Not Found', 404);

@@ -1,3 +1,4 @@
+import './apply-migrations';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env, SELF } from 'cloudflare:test';
 
