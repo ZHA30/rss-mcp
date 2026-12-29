@@ -1,0 +1,1290 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { env, SELF } from 'cloudflare:test';
+
+const MCP_TOKEN = env.MCP_TOKEN;
+const FEED_TOKEN = env.FEED_TOKEN!;
+const ORIGIN = 'https://rss.example.test';
+
+interface JsonRpcResponse<T = unknown> {
+  jsonrpc: '2.0';
+  id: number | string;
+  result?: T;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+interface McpToolCallResult {
+  content: Array<{ type: string; text: string }>;
+  isError?: boolean;
+}
+
+async function mcpRequest<T = unknown>(
+  method: string,
+  params?: Record<string, unknown>,
+  opts?: { apiKey?: string; origin?: string; id?: number },
+): Promise<{ status: number; body: JsonRpcResponse<T> }> {
+  const origin = opts?.origin ?? ORIGIN;
+  const apiKey = opts?.apiKey ?? MCP_TOKEN;
+  const res = await SELF.fetch(`${origin}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: opts?.id ?? 1,
+      method,
+      ...(params !== undefined ? { params } : {}),
+    }),
+  });
+  const body = (await res.json()) as JsonRpcResponse<T>;
+  return { status: res.status, body };
+}
+
+async function callTool<T = Record<string, unknown>>(
+  name: string,
+  args: Record<string, unknown> = {},
+  opts?: { apiKey?: string; origin?: string },
+): Promise<{ isError: boolean; data: T }> {
+  const { status, body } = await mcpRequest<McpToolCallResult>(
+    'tools/call',
+    { name, arguments: args },
+    opts,
+  );
+  expect(status).toBe(200);
+  expect(body.error).toBeUndefined();
+  const result = body.result!;
+  const text = result.content[0]?.text ?? '{}';
+  let data: T;
+  try {
+    data = JSON.parse(text) as T;
+  } catch {
+    data = { error: text } as T;
+  }
+  return {
+    isError: Boolean(result.isError),
+    data,
+  };
+}
+
+beforeEach(async () => {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM revisions'),
+    env.DB.prepare('DELETE FROM items'),
+    env.DB.prepare('DELETE FROM channels'),
+  ]);
+});
+
+describe('HTTP health and MCP auth', () => {
+  it('GET /health returns 200 { ok: true }', async () => {
+    const res = await SELF.fetch(`${ORIGIN}/health`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it('enforces Bearer auth on /mcp with MCP_TOKEN', async () => {
+    const noAuth = await SELF.fetch(`${ORIGIN}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(noAuth.status).toBe(401);
+    expect(await noAuth.json()).toEqual({ error: 'Unauthorized' });
+
+    const badAuth = await SELF.fetch(`${ORIGIN}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer invalid-token',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(badAuth.status).toBe(401);
+
+    const authRes = await mcpRequest('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'test-client', version: '1.0.0' },
+    });
+    expect(authRes.status).toBe(200);
+    expect(authRes.body.result).toMatchObject({
+      serverInfo: { name: 'rss-mcp', version: '0.1.0' },
+    });
+  });
+});
+
+describe('MCP tools, resources, and end-to-end feed serving', () => {
+  it('lists all 8 tools with expected annotations and guardrail description', async () => {
+    const { status, body } = await mcpRequest<{
+      tools: Array<{
+        name: string;
+        description?: string;
+        annotations?: Record<string, boolean>;
+      }>;
+    }>('tools/list');
+
+    expect(status).toBe(200);
+    const tools = body.result!.tools;
+    const names = tools.map((t) => t.name).sort();
+    expect(names).toEqual([
+      'delete_item',
+      'get_channel',
+      'list_channels',
+      'list_items',
+      'publish_items',
+      'rollback_channel',
+      'set_channel_status',
+      'upsert_channel',
+    ]);
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get('list_channels')?.annotations).toMatchObject({
+      readOnlyHint: true,
+      idempotentHint: true,
+    });
+    expect(byName.get('get_channel')?.annotations).toMatchObject({
+      readOnlyHint: true,
+      idempotentHint: true,
+    });
+    expect(byName.get('list_items')?.annotations).toMatchObject({
+      readOnlyHint: true,
+      idempotentHint: true,
+    });
+    expect(byName.get('upsert_channel')?.annotations).toMatchObject({
+      idempotentHint: false,
+    });
+    expect(byName.get('upsert_channel')?.description).toContain('NO server defaults');
+    expect(byName.get('upsert_channel')?.description).toContain('patch semantics');
+    expect(byName.get('set_channel_status')?.annotations).toMatchObject({
+      destructiveHint: true,
+      idempotentHint: true,
+    });
+    expect(byName.get('delete_item')?.annotations).toMatchObject({
+      destructiveHint: true,
+    });
+    expect(byName.get('rollback_channel')?.annotations).toMatchObject({
+      destructiveHint: true,
+    });
+
+    const publishTool = byName.get('publish_items');
+    expect(publishTool?.annotations).toMatchObject({ idempotentHint: true });
+    expect(publishTool?.description).toContain('call list_channels first');
+    expect(publishTool?.description).toContain('Do not invent a new channel here');
+  });
+
+  it('supports channel creation, resources/read, publishing, item listing, rollback, and status lifecycle', async () => {
+    // 1. Reject creating a channel when any of the 6 required config fields is missing
+    const missingRequired = await callTool<{
+      error: string;
+      code?: string;
+      missing_fields?: string[];
+    }>('upsert_channel', {
+      channel: 'ai-news',
+      title: 'AI News',
+      description: 'Daily AI digest',
+    });
+    expect(missingRequired.isError).toBe(true);
+    expect(missingRequired.data.code).toBe('INVALID_INPUT');
+    expect(missingRequired.data.missing_fields).toEqual([
+      'is_private',
+      'max_items',
+      'language',
+      'tags',
+    ]);
+
+    const missingMaxItemsAndLang = await callTool<{
+      error: string;
+      code?: string;
+      missing_fields?: string[];
+    }>('upsert_channel', {
+      channel: 'ai-news',
+      title: 'AI News',
+      description: 'Daily AI digest',
+      is_private: false,
+      tags: ['ai'],
+    });
+    expect(missingMaxItemsAndLang.isError).toBe(true);
+    expect(missingMaxItemsAndLang.data.code).toBe('INVALID_INPUT');
+    expect(missingMaxItemsAndLang.data.missing_fields).toEqual(['max_items', 'language']);
+
+    const missingTags = await callTool<{
+      error: string;
+      code?: string;
+      missing_fields?: string[];
+    }>('upsert_channel', {
+      channel: 'ai-news',
+      title: 'AI News',
+      description: 'Daily AI digest',
+      is_private: false,
+      max_items: 50,
+      language: 'en-US',
+    });
+    expect(missingTags.isError).toBe(true);
+    expect(missingTags.data.code).toBe('INVALID_INPUT');
+    expect(missingTags.data.missing_fields).toEqual(['tags']);
+
+    // 1b. Reject unsafe URL schemes (e.g. javascript:) for site_url and item link
+    const unsafeSiteUrl = await callTool('upsert_channel', {
+      channel: 'ai-news',
+      title: 'AI News',
+      description: 'Daily AI digest',
+      is_private: false,
+      max_items: 50,
+      language: 'en-US',
+      tags: ['ai'],
+      site_url: 'javascript:alert(1)',
+    });
+    expect(unsafeSiteUrl.isError).toBe(true);
+
+    // 2. Create public and private channels with all 6 required fields
+    const pubCreate = await callTool<{
+      created: boolean;
+      version: number;
+      version_tag: string;
+      feed_url: string;
+      json_feed_url: string;
+      channel: { slug: string; version_tag: string; max_items: number; language: string; tags: string[] };
+    }>('upsert_channel', {
+      channel: 'ai-news',
+      title: 'AI News',
+      description: 'Daily AI digest',
+      is_private: false,
+      max_items: 50,
+      language: 'en-US',
+      tags: ['ai', 'tech'],
+    });
+    expect(pubCreate.isError).toBe(false);
+    expect(pubCreate.data.created).toBe(true);
+    expect(pubCreate.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.1$/);
+    expect(pubCreate.data.channel.version_tag).toBe(pubCreate.data.version_tag);
+    expect(pubCreate.data.channel.max_items).toBe(50);
+    expect(pubCreate.data.channel.language).toBe('en-US');
+    expect(pubCreate.data.channel.tags).toEqual(['ai', 'tech']);
+    expect(pubCreate.data.feed_url).toBe(`${ORIGIN}/feed/ai-news.xml`);
+    expect(pubCreate.data.json_feed_url).toBe(`${ORIGIN}/feed/ai-news.json`);
+
+    const privCreate = await callTool<{
+      created: boolean;
+      feed_url: string;
+      json_feed_url: string;
+      channel: { slug: string; tags: string[] };
+    }>('upsert_channel', {
+      channel: 'secret-notes',
+      title: 'Secret Notes',
+      description: 'Private research feed',
+      is_private: true,
+      max_items: 30,
+      language: 'zh-CN',
+      tags: [],
+    });
+    expect(privCreate.isError).toBe(false);
+    expect(privCreate.data.channel.tags).toEqual([]);
+    expect(privCreate.data.feed_url).toBe(`${ORIGIN}/feed/secret-notes.xml?token=${FEED_TOKEN}`);
+    expect(privCreate.data.json_feed_url).toBe(
+      `${ORIGIN}/feed/secret-notes.json?token=${FEED_TOKEN}`,
+    );
+
+    // 2b. Patch-update an existing channel with partial fields preserves all other fields
+    const patchSecret = await callTool<{
+      created: boolean;
+      version: number;
+      channel: { title: string; description: string; max_items: number; language: string; tags: string[]; is_private: boolean };
+    }>('upsert_channel', {
+      channel: 'secret-notes',
+      max_items: 40,
+    });
+    expect(patchSecret.isError).toBe(false);
+    expect(patchSecret.data.created).toBe(false);
+    expect(patchSecret.data.version).toBe(2);
+    expect(patchSecret.data.channel.max_items).toBe(40);
+    expect(patchSecret.data.channel.title).toBe('Secret Notes');
+    expect(patchSecret.data.channel.language).toBe('zh-CN');
+    expect(patchSecret.data.channel.is_private).toBe(true);
+
+    // 3. Verify resources/list and resources/read (rss://channels)
+    const resList = await mcpRequest<{ resources: Array<{ uri: string }> }>('resources/list');
+    expect(resList.body.result!.resources.map((r) => r.uri)).toContain('rss://channels');
+
+    const resRead = await mcpRequest<{
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    }>('resources/read', { uri: 'rss://channels' });
+    const resourceChannels = JSON.parse(resRead.body.result!.contents[0]!.text) as Array<{
+      slug: string;
+      feed_url: string;
+    }>;
+    expect(resourceChannels.map((c) => c.slug).sort()).toEqual(['ai-news', 'secret-notes']);
+
+    // 4. Publishing to an unknown channel returns error with existing channel slugs
+    const unknownPub = await callTool<{ error: string; existing_channels?: string[] }>(
+      'publish_items',
+      {
+        channel: 'nonexistent-slug',
+        items: [{ title: 'Oops', content_md: 'Hello' }],
+      },
+    );
+    expect(unknownPub.isError).toBe(true);
+    expect(JSON.stringify(unknownPub.data)).toContain('ai-news');
+
+    // 4b. Reject unsafe URL scheme in publish_items link
+    const unsafeItemLink = await callTool('publish_items', {
+      channel: 'ai-news',
+      items: [
+        {
+          title: 'Bad Link',
+          content_md: 'Body',
+          link: 'javascript:alert(1)',
+        },
+      ],
+    });
+    expect(unsafeItemLink.isError).toBe(true);
+
+    // 5. Publish Markdown items and verify idempotent update + no-op unchanged
+    const pub1 = await callTool<{
+      version: number;
+      inserted: number;
+      updated: number;
+      unchanged: number;
+      pruned: number;
+      feed_url: string;
+      items: Array<{ guid: string; action: string }>;
+    }>('publish_items', {
+      channel: 'ai-news',
+      items: [
+        {
+          guid: 'post-1',
+          title: 'First Post',
+          link: 'https://example.org/posts/1',
+          content_md: '# Hello\n\nSafe **Markdown** with <script>alert(1)</script> stripped.',
+          pub_date: '2026-06-01T10:00:00Z',
+          author: 'Alice',
+        },
+        {
+          guid: 'post-2',
+          title: 'Second Post',
+          content_md: 'Another update.',
+          pub_date: '2026-06-02T10:00:00Z',
+        },
+      ],
+    });
+    expect(pub1.isError).toBe(false);
+    expect(pub1.data.inserted).toBe(2);
+    expect(pub1.data.updated).toBe(0);
+    expect(pub1.data.unchanged).toBe(0);
+    expect(pub1.data.version).toBe(2);
+
+    const pubUpdate = await callTool<{
+      inserted: number;
+      updated: number;
+      unchanged: number;
+      version: number;
+      version_tag: string;
+    }>('publish_items', {
+      channel: 'ai-news',
+      items: [
+        {
+          guid: 'post-1',
+          title: 'First Post (Updated)',
+          link: 'https://example.org/posts/1',
+          content_md: 'Updated **content**.',
+        },
+      ],
+    });
+    expect(pubUpdate.isError).toBe(false);
+    expect(pubUpdate.data.inserted).toBe(0);
+    expect(pubUpdate.data.updated).toBe(1);
+    expect(pubUpdate.data.unchanged).toBe(0);
+    expect(pubUpdate.data.version).toBe(3);
+    expect(pubUpdate.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.3$/);
+
+    // 5b. Re-publishing identical item is a no-op: unchanged > 0 and version + version_tag stay 3
+    const pubNoOp = await callTool<{
+      inserted: number;
+      updated: number;
+      unchanged: number;
+      version: number;
+      version_tag: string;
+      items: Array<{ guid: string; action: string }>;
+    }>('publish_items', {
+      channel: 'ai-news',
+      items: [
+        {
+          guid: 'post-1',
+          title: 'First Post (Updated)',
+          link: 'https://example.org/posts/1',
+          content_md: 'Updated **content**.',
+        },
+      ],
+    });
+    expect(pubNoOp.isError).toBe(false);
+    expect(pubNoOp.data.inserted).toBe(0);
+    expect(pubNoOp.data.updated).toBe(0);
+    expect(pubNoOp.data.unchanged).toBe(1);
+    expect(pubNoOp.data.version).toBe(3);
+    expect(pubNoOp.data.version_tag).toBe(pubUpdate.data.version_tag);
+    expect(pubNoOp.data.items[0]?.action).toBe('unchanged');
+
+    // 5c. list_channels returns recent_titles as semantic anchors and opml_url
+    const listed = await callTool<{
+      opml_url: string;
+      channels: Array<{ slug: string; recent_titles: string[] }>;
+    }>('list_channels');
+    expect(listed.isError).toBe(false);
+    expect(listed.data.opml_url).toBe(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
+    const aiChannel = listed.data.channels.find((ch) => ch.slug === 'ai-news');
+    expect(aiChannel?.recent_titles).toEqual(['Second Post', 'First Post (Updated)']);
+    const secretChannel = listed.data.channels.find((ch) => ch.slug === 'secret-notes');
+    expect(secretChannel?.recent_titles).toEqual([]);
+
+    // 6. list_items with and without include_content (and pagination metadata)
+    const listNoContent = await callTool<{
+      total_count: number;
+      has_more: boolean;
+      items: Array<{ guid: string; title: string; content_md?: string; content_html?: string }>;
+    }>('list_items', { channel: 'ai-news' });
+    expect(listNoContent.isError).toBe(false);
+    expect(listNoContent.data.total_count).toBe(2);
+    expect(listNoContent.data.has_more).toBe(false);
+    expect(listNoContent.data.items).toHaveLength(2);
+    expect(listNoContent.data.items[0]?.content_md).toBeUndefined();
+    expect(listNoContent.data.items[0]?.content_html).toBeUndefined();
+
+    const listWithContent = await callTool<{
+      total_count: number;
+      has_more: boolean;
+      items: Array<{ guid: string; content_format: string; content_md?: string; content_html?: string }>;
+    }>('list_items', { channel: 'ai-news', guids: ['post-1'], include_content: true });
+    expect(listWithContent.isError).toBe(false);
+    expect(listWithContent.data.total_count).toBe(1);
+    expect(listWithContent.data.has_more).toBe(false);
+    expect(listWithContent.data.items).toHaveLength(1);
+    expect(listWithContent.data.items[0]?.content_format).toBe('md');
+    expect(listWithContent.data.items[0]?.content_md).toBe('Updated **content**.');
+    expect(listWithContent.data.items[0]?.content_html).toBeUndefined();
+
+    // 7. get_channel returns recent_items & recent_revisions
+    const details = await callTool<{
+      slug: string;
+      recent_items: Array<{ guid: string; title: string }>;
+      recent_revisions: Array<{ version: number; action: string }>;
+    }>('get_channel', { channel: 'ai-news' });
+    expect(details.isError).toBe(false);
+    expect(details.data.recent_items).toHaveLength(2);
+    expect(details.data.recent_revisions.length).toBeGreaterThanOrEqual(3);
+
+    // 8. Public feed serving (XML + JSON Feed + HEAD + dynamic origin + 304 ETag)
+    const customOrigin = 'https://feeds.custom-domain.io';
+    const xmlRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml`);
+    expect(xmlRes.status).toBe(200);
+    expect(xmlRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(xmlRes.headers.get('Referrer-Policy')).toBeNull();
+    const etag = xmlRes.headers.get('ETag');
+    expect(etag).toBe('"rss-ai-news-v3"');
+    const xmlText = await xmlRes.text();
+    expect(xmlText).toContain(`href="${customOrigin}/feed/ai-news.xml"`);
+    expect(xmlText).toContain('First Post (Updated)');
+    expect(xmlText).not.toContain('<script>');
+
+    const notModifiedRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml`, {
+      headers: { 'If-None-Match': etag! },
+    });
+    expect(notModifiedRes.status).toBe(304);
+
+    const headRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml`, { method: 'HEAD' });
+    expect(headRes.status).toBe(200);
+    expect(await headRes.text()).toBe('');
+
+    const jsonRes = await SELF.fetch(`${customOrigin}/feed/ai-news.json`);
+    expect(jsonRes.status).toBe(200);
+    const jsonFeed = (await jsonRes.json()) as {
+      version: string;
+      feed_url: string;
+      items: Array<{ id: string; title: string }>;
+    };
+    expect(jsonFeed.version).toBe('https://jsonfeed.org/version/1.1');
+    expect(jsonFeed.feed_url).toBe(`${customOrigin}/feed/ai-news.json`);
+    expect(jsonFeed.items).toHaveLength(2);
+
+    // 9. Private feed auth (404 without/wrong token, 200 with ?token= or Authorization: Bearer + security headers)
+    await callTool('publish_items', {
+      channel: 'secret-notes',
+      items: [{ guid: 's1', title: 'Top Secret', content_md: 'Classified.' }],
+    });
+
+    const privNoToken = await SELF.fetch(`${ORIGIN}/feed/secret-notes.xml`);
+    expect(privNoToken.status).toBe(404);
+
+    const privWrongQueryToken = await SELF.fetch(`${ORIGIN}/feed/secret-notes.xml?token=wrong`);
+    expect(privWrongQueryToken.status).toBe(404);
+
+    const privWrongBearer = await SELF.fetch(`${ORIGIN}/feed/secret-notes.xml`, {
+      headers: { Authorization: 'Bearer wrong' },
+    });
+    expect(privWrongBearer.status).toBe(404);
+
+    const privQueryOk = await SELF.fetch(`${ORIGIN}/feed/secret-notes.xml?token=${FEED_TOKEN}`);
+    expect(privQueryOk.status).toBe(200);
+    expect(privQueryOk.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(privQueryOk.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect(privQueryOk.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(privQueryOk.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const privQueryXml = await privQueryOk.text();
+    expect(privQueryXml).toContain('Top Secret');
+    expect(privQueryXml).not.toContain(FEED_TOKEN);
+
+    const privBearerOk = await SELF.fetch(`${ORIGIN}/feed/secret-notes.xml`, {
+      headers: { Authorization: `Bearer ${FEED_TOKEN}` },
+    });
+    expect(privBearerOk.status).toBe(200);
+    expect(privBearerOk.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(privBearerOk.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect(privBearerOk.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(privBearerOk.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const privBearerXml = await privBearerOk.text();
+    expect(privBearerXml).toContain('Top Secret');
+    expect(privBearerXml).not.toContain(FEED_TOKEN);
+
+    // 10. delete_item + rollback_channel (by version_tag string, integer, and unknown tag error)
+    const del = await callTool<{ version: number; version_tag: string }>('delete_item', {
+      channel: 'ai-news',
+      guid: 'post-2',
+    });
+    expect(del.isError).toBe(false);
+    expect(del.data.version).toBe(4);
+    expect(del.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.4$/);
+
+    const rbUnknown = await callTool<{ code: string; available_revisions?: unknown[] }>(
+      'rollback_channel',
+      { channel: 'ai-news', target_version: '2099.01.01.99' },
+    );
+    expect(rbUnknown.isError).toBe(true);
+    expect(rbUnknown.data.code).toBe('REVISION_NOT_FOUND');
+    expect(Array.isArray(rbUnknown.data.available_revisions)).toBe(true);
+
+    const rb = await callTool<{
+      version: number;
+      version_tag: string;
+      rolled_back_to: number;
+      rolled_back_to_tag?: string;
+      items_restored: number;
+    }>('rollback_channel', {
+      channel: 'ai-news',
+      target_version: pubUpdate.data.version_tag,
+    });
+    expect(rb.isError).toBe(false);
+    expect(rb.data.version).toBe(5);
+    expect(rb.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.5$/);
+    expect(rb.data.rolled_back_to).toBe(3);
+    expect(rb.data.rolled_back_to_tag).toBe(pubUpdate.data.version_tag);
+    expect(rb.data.items_restored).toBe(1);
+
+    // 11. set_channel_status: paused freezes feed & rejects publish; archived returns 404
+    const pause = await callTool<{ status: string; version_tag: string }>('set_channel_status', {
+      channel: 'ai-news',
+      status: 'paused',
+    });
+    expect(pause.isError).toBe(false);
+    expect(pause.data.status).toBe('paused');
+    expect(pause.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.6$/);
+
+    const pausedPub = await callTool('publish_items', {
+      channel: 'ai-news',
+      items: [{ title: 'Blocked', content_md: 'Nope' }],
+    });
+    expect(pausedPub.isError).toBe(true);
+
+    const pausedFeed = await SELF.fetch(`${ORIGIN}/feed/ai-news.xml`);
+    expect(pausedFeed.status).toBe(200);
+
+    const archive = await callTool<{ status: string }>('set_channel_status', {
+      channel: 'ai-news',
+      status: 'archived',
+    });
+    expect(archive.isError).toBe(false);
+    expect(archive.data.status).toBe('archived');
+
+    const archivedFeed = await SELF.fetch(`${ORIGIN}/feed/ai-news.xml`);
+    expect(archivedFeed.status).toBe(404);
+  });
+
+  it('supports content_html publishing, rejects both/neither content_md & content_html, and roundtrips full RSS 2.0 fields', async () => {
+    await callTool('upsert_channel', {
+      channel: 'translated-feed',
+      title: 'Translated Feed',
+      description: 'Translated RSS items with full RSS 2.0 metadata',
+      is_private: false,
+      max_items: 50,
+      language: 'zh-CN',
+      tags: ['translation'],
+    });
+
+    // Reject providing neither content_md nor content_html
+    const neither = await callTool('publish_items', {
+      channel: 'translated-feed',
+      items: [{ title: 'Missing Content' }],
+    });
+    expect(neither.isError).toBe(true);
+
+    // Reject providing both content_md and content_html
+    const both = await callTool('publish_items', {
+      channel: 'translated-feed',
+      items: [
+        {
+          title: 'Conflicting Content',
+          content_md: '# Hello',
+          content_html: '<h1>Hello</h1>',
+        },
+      ],
+    });
+    expect(both.isError).toBe(true);
+
+    // Publish indented raw HTML with XSS stripped + all RSS 2.0 optional fields
+    const pubHtml = await callTool<{
+      version: number;
+      inserted: number;
+    }>('publish_items', {
+      channel: 'translated-feed',
+      items: [
+        {
+          guid: 'html-post-1',
+          title: 'Translated Article',
+          link: 'https://blog.example.com/posts/1',
+          author: 'Translator Bot',
+          categories: ['AI', 'Translation'],
+          comments: 'https://blog.example.com/posts/1#comments',
+          enclosure: {
+            url: 'https://cdn.example.com/episode.mp3',
+            length: 654321,
+            type: 'audio/mpeg',
+          },
+          source: {
+            title: 'Original Source',
+            url: 'https://origin.example.com/rss.xml',
+          },
+          image: 'https://cdn.example.com/cover.jpg',
+          content_html: [
+            '<div>',
+            '    <p>Indented translated <mark>HTML</mark> with <a href="/docs">relative link</a>.</p>',
+            '    <script>alert("xss")</script>',
+            '</div>',
+          ].join('\n'),
+        },
+      ],
+    });
+    expect(pubHtml.isError).toBe(false);
+    expect(pubHtml.data.inserted).toBe(1);
+    expect(pubHtml.data.version).toBe(2);
+
+    // list_items with include_content: true (html items omit content_md)
+    const listed = await callTool<{
+      items: Array<{
+        guid: string;
+        content_format: string;
+        content_md?: string | null;
+        content_html: string;
+        categories: string[];
+        comments: string | null;
+        enclosure: { url: string; length?: number; type: string } | null;
+        source: { title: string; url: string } | null;
+        image: string | null;
+      }>;
+    }>('list_items', {
+      channel: 'translated-feed',
+      include_content: true,
+    });
+    expect(listed.isError).toBe(false);
+    const item = listed.data.items[0]!;
+    expect(item.content_format).toBe('html');
+    expect(item.content_md).toBeUndefined();
+    expect(item.content_html).toContain('<div>');
+    expect(item.content_html).toContain('<mark>HTML</mark>');
+    expect(item.content_html).toContain('href="https://blog.example.com/docs"');
+    expect(item.content_html).not.toContain('<pre>');
+    expect(item.content_html).not.toContain('<script');
+    expect(item.categories).toEqual(['AI', 'Translation']);
+    expect(item.comments).toBe('https://blog.example.com/posts/1#comments');
+    expect(item.enclosure).toEqual({
+      url: 'https://cdn.example.com/episode.mp3',
+      length: 654321,
+      type: 'audio/mpeg',
+    });
+    expect(item.source).toEqual({
+      title: 'Original Source',
+      url: 'https://origin.example.com/rss.xml',
+    });
+    expect(item.image).toBe('https://cdn.example.com/cover.jpg');
+
+    // Verify RSS 2.0 XML output
+    const xmlRes = await SELF.fetch(`${ORIGIN}/feed/translated-feed.xml`);
+    expect(xmlRes.status).toBe(200);
+    const xml = await xmlRes.text();
+    expect(xml).toContain('<dc:creator>Translator Bot</dc:creator>');
+    expect(xml).toContain('<category>AI</category>');
+    expect(xml).toContain('<category>Translation</category>');
+    expect(xml).toContain('<comments>https://blog.example.com/posts/1#comments</comments>');
+    expect(xml).toContain(
+      '<enclosure url="https://cdn.example.com/episode.mp3" length="654321" type="audio/mpeg" />',
+    );
+    expect(xml).toContain(
+      '<source url="https://origin.example.com/rss.xml">Original Source</source>',
+    );
+    expect(xml).toContain('<media:thumbnail url="https://cdn.example.com/cover.jpg" />');
+
+    // Verify JSON Feed 1.1 output
+    const jsonRes = await SELF.fetch(`${ORIGIN}/feed/translated-feed.json`);
+    expect(jsonRes.status).toBe(200);
+    const jsonFeed = (await jsonRes.json()) as {
+      items: Array<{
+        tags?: string[];
+        image?: string;
+        attachments?: Array<{ url: string; mime_type: string; size_in_bytes?: number }>;
+      }>;
+    };
+    expect(jsonFeed.items[0]?.tags).toEqual(['AI', 'Translation']);
+    expect(jsonFeed.items[0]?.image).toBe('https://cdn.example.com/cover.jpg');
+    expect(jsonFeed.items[0]?.attachments).toEqual([
+      {
+        url: 'https://cdn.example.com/episode.mp3',
+        mime_type: 'audio/mpeg',
+        size_in_bytes: 654321,
+      },
+    ]);
+
+    // Delete and rollback restores content_html and all RSS 2.0 fields
+    const del = await callTool('delete_item', {
+      channel: 'translated-feed',
+      guid: 'html-post-1',
+    });
+    expect(del.isError).toBe(false);
+
+    const rb = await callTool<{ items_restored: number }>('rollback_channel', {
+      channel: 'translated-feed',
+      target_version: 2,
+    });
+    expect(rb.isError).toBe(false);
+    expect(rb.data.items_restored).toBe(1);
+
+    const afterRb = await callTool<{
+      items: Array<{
+        content_format: string;
+        content_md?: string | null;
+        categories: string[];
+        image: string | null;
+      }>;
+    }>('list_items', {
+      channel: 'translated-feed',
+      include_content: true,
+    });
+    expect(afterRb.data.items[0]).toMatchObject({
+      content_format: 'html',
+      categories: ['AI', 'Translation'],
+      image: 'https://cdn.example.com/cover.jpg',
+    });
+    expect(afterRb.data.items[0]?.content_md).toBeUndefined();
+  });
+
+  it('serves authenticated GET/HEAD /opml.xml with public + tokenized private feeds and excludes archived channels', async () => {
+    await callTool('upsert_channel', {
+      channel: 'pub-chan',
+      title: 'Public Channel',
+      description: 'Public desc',
+      is_private: false,
+      max_items: 20,
+      language: 'en-US',
+      tags: ['pub'],
+      site_url: 'https://pub.example.com',
+      image_url: 'https://cdn.example.com/pub.png',
+      ttl: 120,
+    });
+    await callTool('upsert_channel', {
+      channel: 'priv-chan',
+      title: 'Private Channel',
+      description: 'Private desc',
+      is_private: true,
+      max_items: 20,
+      language: 'en-US',
+      tags: ['priv'],
+    });
+    await callTool('upsert_channel', {
+      channel: 'paused-chan',
+      title: 'Paused Channel',
+      description: 'Paused desc',
+      is_private: false,
+      max_items: 20,
+      language: 'en-US',
+      tags: [],
+    });
+    await callTool('set_channel_status', { channel: 'paused-chan', status: 'paused' });
+    await callTool('upsert_channel', {
+      channel: 'arch-chan',
+      title: 'Archived Channel',
+      description: 'Archived desc',
+      is_private: false,
+      max_items: 20,
+      language: 'en-US',
+      tags: [],
+    });
+    await callTool('set_channel_status', { channel: 'arch-chan', status: 'archived' });
+
+    // Unauthenticated / wrong token -> 404
+    expect((await SELF.fetch(`${ORIGIN}/opml.xml`)).status).toBe(404);
+    expect((await SELF.fetch(`${ORIGIN}/opml.xml?token=wrong`)).status).toBe(404);
+    expect(
+      (
+        await SELF.fetch(`${ORIGIN}/opml.xml`, {
+          headers: { Authorization: 'Bearer wrong' },
+        })
+      ).status,
+    ).toBe(404);
+
+    // Valid ?token= -> 200 with security headers and expected outlines
+    const queryRes = await SELF.fetch(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
+    expect(queryRes.status).toBe(200);
+    expect(queryRes.headers.get('Content-Type')).toBe('text/x-opml; charset=utf-8');
+    expect(queryRes.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect(queryRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(queryRes.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(queryRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const opml = await queryRes.text();
+    expect(opml).toContain('<opml version="2.0">');
+    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/pub-chan.xml"`);
+    expect(opml).toContain('htmlUrl="https://pub.example.com"');
+    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/priv-chan.xml?token=${FEED_TOKEN}"`);
+    expect(opml).not.toContain(`htmlUrl="${ORIGIN}/feed/priv-chan.xml"`);
+    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/paused-chan.xml"`);
+    expect(opml).not.toContain('arch-chan');
+
+    // OPML query params: group_by=tag, status=active, tag=...
+    const groupedRes = await SELF.fetch(
+      `${ORIGIN}/opml.xml?token=${FEED_TOKEN}&group_by=tag&status=active`,
+    );
+    expect(groupedRes.status).toBe(200);
+    const groupedOpml = await groupedRes.text();
+    expect(groupedOpml).toContain('<outline text="pub" title="pub">');
+    expect(groupedOpml).toContain('<outline text="priv" title="priv">');
+    expect(groupedOpml).not.toContain('paused-chan');
+    expect(groupedOpml).not.toContain('arch-chan');
+
+    const taggedRes = await SELF.fetch(
+      `${ORIGIN}/opml.xml?token=${FEED_TOKEN}&tag=pub`,
+    );
+    expect(taggedRes.status).toBe(200);
+    const taggedOpml = await taggedRes.text();
+    expect(taggedOpml).toContain('pub-chan');
+    expect(taggedOpml).not.toContain('priv-chan');
+
+    // Valid Bearer auth -> 200
+    const bearerRes = await SELF.fetch(`${ORIGIN}/opml.xml`, {
+      headers: { Authorization: `Bearer ${FEED_TOKEN}` },
+    });
+    expect(bearerRes.status).toBe(200);
+    expect(await bearerRes.text()).toContain('Private Channel');
+
+    // HEAD /opml.xml -> 200 empty body with same headers
+    const headRes = await SELF.fetch(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`, {
+      method: 'HEAD',
+    });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('Content-Type')).toBe('text/x-opml; charset=utf-8');
+    expect(await headRes.text()).toBe('');
+
+    // Verify channel <image>, <ttl>, and JSON Feed icon/favicon end-to-end
+    const pubXml = await (await SELF.fetch(`${ORIGIN}/feed/pub-chan.xml`)).text();
+    expect(pubXml).toContain('<url>https://cdn.example.com/pub.png</url>');
+    expect(pubXml).toContain('<ttl>120</ttl>');
+
+    const pubJson = (await (await SELF.fetch(`${ORIGIN}/feed/pub-chan.json`)).json()) as {
+      icon?: string;
+      favicon?: string;
+    };
+    expect(pubJson.icon).toBe('https://cdn.example.com/pub.png');
+    expect(pubJson.favicon).toBe('https://cdn.example.com/pub.png');
+  });
+
+  it('rejects publish_items batches exceeding 20 items and supports list_items query filter', async () => {
+    await callTool('upsert_channel', {
+      channel: 'batch-cap',
+      title: 'Batch Cap',
+      description: 'Tests 20-item cap and search',
+      is_private: false,
+      max_items: 50,
+      language: 'en-US',
+      tags: [],
+    });
+
+    const tooMany = Array.from({ length: 21 }, (_, idx) => ({
+      guid: `g-${idx}`,
+      title: `Item ${idx}`,
+      content_md: `Body ${idx}`,
+    }));
+    const rejected = await callTool('publish_items', {
+      channel: 'batch-cap',
+      items: tooMany,
+    });
+    expect(rejected.isError).toBe(true);
+
+    const okBatch = await callTool<{ inserted: number }>('publish_items', {
+      channel: 'batch-cap',
+      items: [
+        { guid: 'q1', title: 'Cloudflare Workers Guide', content_md: 'Edge compute' },
+        { guid: 'q2', title: 'SQLite FTS Notes', summary: 'Works with D1', content_md: 'Database' },
+      ],
+    });
+    expect(okBatch.isError).toBe(false);
+    expect(okBatch.data.inserted).toBe(2);
+
+    const filtered = await callTool<{ items: Array<{ guid: string }> }>('list_items', {
+      channel: 'batch-cap',
+      query: 'd1',
+    });
+    expect(filtered.isError).toBe(false);
+    expect(filtered.data.items.map((i) => i.guid)).toEqual(['q2']);
+  });
+
+  it('supports compact revisions vs full diffs, rollback dry_run, list_items pagination/since, batch delete_item, and site_url null clear', async () => {
+    // 1. Create channel with site_url
+    const created = await callTool<{
+      channel: { site_url: string | null };
+    }>('upsert_channel', {
+      channel: 'p1-features',
+      title: 'P1 Features',
+      description: 'Testing P0/P1 MCP improvements',
+      is_private: false,
+      max_items: 10,
+      language: 'en-US',
+      tags: ['dev'],
+      site_url: 'https://p1.example.com',
+    });
+    expect(created.isError).toBe(false);
+    expect(created.data.channel.site_url).toBe('https://p1.example.com');
+
+    // Clear site_url to null
+    const cleared = await callTool<{
+      version: number;
+      channel: { site_url: string | null };
+    }>('upsert_channel', {
+      channel: 'p1-features',
+      site_url: null,
+    });
+    expect(cleared.isError).toBe(false);
+    expect(cleared.data.version).toBe(2);
+    expect(cleared.data.channel.site_url).toBeNull();
+
+    // 2. Publish 3 items with distinct timestamps
+    const pub = await callTool<{ version: number; inserted: number }>('publish_items', {
+      channel: 'p1-features',
+      items: [
+        {
+          guid: 'item-1',
+          title: 'Oldest Item',
+          content_md: 'Body **one** with unique-marker-alpha',
+          pub_date: '2026-01-01T00:00:00Z',
+        },
+        {
+          guid: 'item-2',
+          title: 'Middle Item',
+          content_md: 'Body **two** with unique-marker-beta',
+          pub_date: '2026-06-01T00:00:00Z',
+        },
+        {
+          guid: 'item-3',
+          title: 'Newest Item',
+          content_md: 'Body **three** with unique-marker-gamma',
+          pub_date: '2026-12-01T00:00:00Z',
+        },
+      ],
+    });
+    expect(pub.isError).toBe(false);
+    expect(pub.data.version).toBe(3);
+
+    // 3. list_items pagination (total_count, has_more) and since filter
+    const page1 = await callTool<{
+      count: number;
+      total_count: number;
+      has_more: boolean;
+      items: Array<{ guid: string }>;
+    }>('list_items', {
+      channel: 'p1-features',
+      limit: 2,
+      offset: 0,
+    });
+    expect(page1.isError).toBe(false);
+    expect(page1.data.count).toBe(2);
+    expect(page1.data.total_count).toBe(3);
+    expect(page1.data.has_more).toBe(true);
+    expect(page1.data.items.map((i) => i.guid)).toEqual(['item-3', 'item-2']);
+
+    const sinceFiltered = await callTool<{
+      total_count: number;
+      has_more: boolean;
+      items: Array<{ guid: string }>;
+    }>('list_items', {
+      channel: 'p1-features',
+      since: '2026-05-01T00:00:00Z',
+    });
+    expect(sinceFiltered.isError).toBe(false);
+    expect(sinceFiltered.data.total_count).toBe(2);
+    expect(sinceFiltered.data.has_more).toBe(false);
+    expect(sinceFiltered.data.items.map((i) => i.guid)).toEqual(['item-3', 'item-2']);
+
+    const invalidSince = await callTool<{ code: string }>('list_items', {
+      channel: 'p1-features',
+      since: 'not-a-date',
+    });
+    expect(invalidSince.isError).toBe(true);
+    expect(invalidSince.data.code).toBe('INVALID_INPUT');
+
+    // 4. get_channel compact revisions by default (no raw content_html/diff) vs include_revision_diffs: true
+    const compact = await callTool<{
+      recent_revisions: Array<{
+        version: number;
+        action: string;
+        diff?: unknown;
+        channel_fields?: string[];
+        items?: Array<{ guid: string; op: string; title: string }>;
+      }>;
+    }>('get_channel', { channel: 'p1-features', revisions_limit: 2 });
+    expect(compact.isError).toBe(false);
+    expect(compact.data.recent_revisions).toHaveLength(2);
+    const compactPublishRev = compact.data.recent_revisions[0]!;
+    expect(compactPublishRev.version).toBe(3);
+    expect(compactPublishRev.diff).toBeUndefined();
+    expect(JSON.stringify(compactPublishRev)).not.toContain('unique-marker-alpha');
+    expect(compactPublishRev.items).toEqual([
+      { guid: 'item-1', op: 'insert', title: 'Oldest Item' },
+      { guid: 'item-2', op: 'insert', title: 'Middle Item' },
+      { guid: 'item-3', op: 'insert', title: 'Newest Item' },
+    ]);
+    const compactUpdateRev = compact.data.recent_revisions[1]!;
+    expect(compactUpdateRev.version).toBe(2);
+    expect(compactUpdateRev.channel_fields).toEqual(['site_url']);
+
+    const fullDiffs = await callTool<{
+      recent_revisions: Array<{
+        version: number;
+        diff?: { items?: Array<{ after?: { content_html?: string } }> };
+      }>;
+    }>('get_channel', {
+      channel: 'p1-features',
+      revisions_limit: 1,
+      include_revision_diffs: true,
+    });
+    expect(fullDiffs.isError).toBe(false);
+    expect(fullDiffs.data.recent_revisions).toHaveLength(1);
+    expect(fullDiffs.data.recent_revisions[0]?.diff?.items?.[0]?.after?.content_html).toContain(
+      'unique-marker-alpha',
+    );
+
+    // 5. Batch delete_item with guids (and reject missing guid & guids)
+    const missingGuid = await callTool<{ code: string }>('delete_item', {
+      channel: 'p1-features',
+    });
+    expect(missingGuid.isError).toBe(true);
+    expect(missingGuid.data.code).toBe('INVALID_INPUT');
+
+    const batchDel = await callTool<{
+      version: number;
+      deleted_count: number;
+      deleted: Array<{ guid: string; title: string }>;
+    }>('delete_item', {
+      channel: 'p1-features',
+      guids: ['item-1', 'item-2'],
+    });
+    expect(batchDel.isError).toBe(false);
+    expect(batchDel.data.version).toBe(4);
+    expect(batchDel.data.deleted_count).toBe(2);
+    expect(batchDel.data.deleted.map((d) => d.guid)).toEqual(['item-1', 'item-2']);
+
+    // 6. rollback_channel with dry_run: true previews without mutating DB
+    const dryRb = await callTool<{
+      dry_run: boolean;
+      version: number;
+      rolled_back_to: number;
+      items_restored: number;
+    }>('rollback_channel', {
+      channel: 'p1-features',
+      target_version: 3,
+      dry_run: true,
+    });
+    expect(dryRb.isError).toBe(false);
+    expect(dryRb.data.dry_run).toBe(true);
+    expect(dryRb.data.rolled_back_to).toBe(3);
+    expect(dryRb.data.items_restored).toBe(2);
+
+    // Confirm DB was NOT mutated by dry_run
+    const afterDry = await callTool<{ total_count: number }>('list_items', {
+      channel: 'p1-features',
+    });
+    expect(afterDry.data.total_count).toBe(1);
+
+    // Real rollback restores both deleted items
+    const realRb = await callTool<{
+      dry_run: boolean;
+      version: number;
+      items_restored: number;
+    }>('rollback_channel', {
+      channel: 'p1-features',
+      target_version: 3,
+    });
+    expect(realRb.isError).toBe(false);
+    expect(realRb.data.dry_run).toBe(false);
+    expect(realRb.data.version).toBe(5);
+    expect(realRb.data.items_restored).toBe(2);
+
+    const afterReal = await callTool<{ total_count: number }>('list_items', {
+      channel: 'p1-features',
+    });
+    expect(afterReal.data.total_count).toBe(3);
+
+    // 7. Shrinking max_items via upsert_channel prunes excess items and reports pruned count
+    const shrunk = await callTool<{ pruned?: number; channel: { max_items: number } }>(
+      'upsert_channel',
+      {
+        channel: 'p1-features',
+        max_items: 2,
+      },
+    );
+    expect(shrunk.isError).toBe(false);
+    expect(shrunk.data.channel.max_items).toBe(2);
+    expect(shrunk.data.pruned).toBe(1);
+  });
+
+  it('exposes server instructions, progressive channel instructions loading, and rss://channels/{slug}/instructions resource template', async () => {
+    // 1. initialize returns non-empty server instructions with workflow + security boundary
+    const initRes = await mcpRequest<{
+      serverInfo: { name: string; version: string };
+      instructions?: string;
+    }>('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'test-client', version: '1.0.0' },
+    });
+    expect(initRes.status).toBe(200);
+    const serverInstructions = initRes.body.result?.instructions;
+    expect(typeof serverInstructions).toBe('string');
+    expect(serverInstructions!.trim().length).toBeGreaterThan(0);
+    expect(serverInstructions).toContain('list_channels');
+    expect(serverInstructions).toContain('has_instructions');
+    expect(serverInstructions).toContain('get_channel');
+    expect(serverInstructions).toContain('dry_run');
+
+    // 2. Create one channel with instructions and one without
+    const guideText = '# Editorial Guide\n- Summarize in 3 bullet points.\n- Include source links.';
+    const withGuide = await callTool<{
+      created: boolean;
+      channel: { slug: string; instructions: string | null; has_instructions: boolean };
+    }>('upsert_channel', {
+      channel: 'guided-feed',
+      title: 'Guided Feed',
+      description: 'Channel with editorial instructions',
+      is_private: false,
+      max_items: 20,
+      language: 'en-US',
+      tags: ['editorial'],
+      instructions: guideText,
+    });
+    expect(withGuide.isError).toBe(false);
+    expect(withGuide.data.channel.instructions).toBe(guideText);
+    expect(withGuide.data.channel.has_instructions).toBe(true);
+
+    const withoutGuide = await callTool<{
+      created: boolean;
+      channel: { slug: string; instructions: string | null; has_instructions: boolean };
+    }>('upsert_channel', {
+      channel: 'plain-feed',
+      title: 'Plain Feed',
+      description: 'Channel without editorial instructions',
+      is_private: false,
+      max_items: 20,
+      language: 'en-US',
+      tags: [],
+    });
+    expect(withoutGuide.isError).toBe(false);
+    expect(withoutGuide.data.channel.instructions).toBeNull();
+    expect(withoutGuide.data.channel.has_instructions).toBe(false);
+
+    // 3. list_channels returns has_instructions flag WITHOUT full instructions text
+    const listed = await callTool<{
+      channels: Array<Record<string, unknown>>;
+    }>('list_channels');
+    expect(listed.isError).toBe(false);
+    const listedGuided = listed.data.channels.find((c) => c.slug === 'guided-feed');
+    const listedPlain = listed.data.channels.find((c) => c.slug === 'plain-feed');
+    expect(listedGuided?.has_instructions).toBe(true);
+    expect('instructions' in (listedGuided ?? {})).toBe(false);
+    expect(listedPlain?.has_instructions).toBe(false);
+    expect('instructions' in (listedPlain ?? {})).toBe(false);
+
+    // 3b. rss://channels resource also omits full instructions and includes has_instructions
+    const listRes = await mcpRequest<{
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    }>('resources/read', { uri: 'rss://channels' });
+    const resourceChannels = JSON.parse(listRes.body.result!.contents[0]!.text) as Array<
+      Record<string, unknown>
+    >;
+    const resGuided = resourceChannels.find((c) => c.slug === 'guided-feed');
+    expect(resGuided?.has_instructions).toBe(true);
+    expect('instructions' in (resGuided ?? {})).toBe(false);
+
+    // 4. get_channel returns full instructions and has_instructions
+    const detail = await callTool<{
+      slug: string;
+      instructions: string | null;
+      has_instructions: boolean;
+    }>('get_channel', { channel: 'guided-feed' });
+    expect(detail.isError).toBe(false);
+    expect(detail.data.instructions).toBe(guideText);
+    expect(detail.data.has_instructions).toBe(true);
+
+    // 5. resources/read on rss://channels/<slug>/instructions returns markdown text
+    const instRes = await mcpRequest<{
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    }>('resources/read', { uri: 'rss://channels/guided-feed/instructions' });
+    expect(instRes.status).toBe(200);
+    expect(instRes.body.error).toBeUndefined();
+    expect(instRes.body.result!.contents[0]).toEqual({
+      uri: 'rss://channels/guided-feed/instructions',
+      mimeType: 'text/markdown',
+      text: guideText,
+    });
+
+    // Plain channel returns empty markdown text
+    const emptyInstRes = await mcpRequest<{
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    }>('resources/read', { uri: 'rss://channels/plain-feed/instructions' });
+    expect(emptyInstRes.status).toBe(200);
+    expect(emptyInstRes.body.result!.contents[0]?.text).toBe('');
+
+    // 6. Clearing instructions via upsert_channel sets instructions: null and has_instructions: false
+    const cleared = await callTool<{
+      channel: { instructions: string | null; has_instructions: boolean };
+    }>('upsert_channel', {
+      channel: 'guided-feed',
+      instructions: null,
+    });
+    expect(cleared.isError).toBe(false);
+    expect(cleared.data.channel.instructions).toBeNull();
+    expect(cleared.data.channel.has_instructions).toBe(false);
+  });
+
+  it('serves /favicon.ico and /favicon.svg (GET and HEAD)', async () => {
+    const icoRes = await SELF.fetch(`${ORIGIN}/favicon.ico`);
+    expect(icoRes.status).toBe(200);
+    expect(icoRes.headers.get('Content-Type')).toBe('image/x-icon');
+    expect(icoRes.headers.get('Cache-Control')).toContain('immutable');
+    const icoBytes = new Uint8Array(await icoRes.arrayBuffer());
+    expect(icoBytes.length).toBeGreaterThan(100);
+    // Standard ICO magic header: 00 00 01 00
+    expect(Array.from(icoBytes.slice(0, 4))).toEqual([0, 0, 1, 0]);
+
+    const icoHead = await SELF.fetch(`${ORIGIN}/favicon.ico`, { method: 'HEAD' });
+    expect(icoHead.status).toBe(200);
+    expect(await icoHead.text()).toBe('');
+
+    const svgRes = await SELF.fetch(`${ORIGIN}/favicon.svg`);
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('Content-Type')).toBe('image/svg+xml; charset=utf-8');
+    expect(await svgRes.text()).toContain('<svg');
+  });
+});

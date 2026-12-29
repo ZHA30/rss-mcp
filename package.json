@@ -1,0 +1,32 @@
+{
+  "name": "rss-mcp",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Headless RSS publishing & hosting MCP server for AI Agents on Cloudflare Workers + D1",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply rss-mcp-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply rss-mcp-db --remote",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@hono/mcp": "^0.4.3",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "hono": "^5.0.6",
+    "marked": "^18.4.5",
+    "ultrahtml": "^1.7.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261225.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.177.0"
+  }
+}
