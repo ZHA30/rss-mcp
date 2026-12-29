@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="#111827" />
+  <rect width="64" height="64" rx="16" fill="#111827" />
   <!-- White Lucide bot (top-left, prominent) -->
   <g transform="translate(6, 5) scale(1.42)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
     <path d="M12 8V4H8" />

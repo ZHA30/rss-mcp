@@ -39,6 +39,20 @@ export const app = new Hono<{ Bindings: Env }>();
 // Health check
 app.get('/health', (c) => c.json({ ok: true }));
 
+app.get('/', (c) => c.html(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>rss-mcp</title>
+  <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48 64x64 128x128 256x256">
+  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" sizes="any">
+</head>
+<body>
+  <h1>rss-mcp</h1>
+  <p><a href="https://github.com/ZHA30/rss-mcp">Documentation</a></p>
+</body>
+</html>`));
+
 // Site favicons (GET + HEAD)
 app.on(['GET', 'HEAD'], '/favicon.ico', (c) => {
   const bytes = getFaviconIcoBytes();
