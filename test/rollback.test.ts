@@ -433,7 +433,17 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ]);
       expect(first.inserted).toBe(1);
       expect(first.updated).toBe(0);
-      expect(first.items).toEqual([{ guid: 'g1', title: 'Final Draft', action: 'inserted' }]);
+      expect(first.batch_duplicates).toEqual([{ guid: 'g1', count: 2 }]);
+      expect(first.pruned_guids).toEqual([]);
+      expect(first.items).toEqual([
+        {
+          guid: 'g1',
+          title: 'Final Draft',
+          action: 'inserted',
+          published_at: '2026-01-01T12:00:00.000Z',
+          published_at_source: 'server_default',
+        },
+      ]);
 
       const [afterFirst] = await listItems(env.DB, 'idempotent');
       expect(afterFirst?.title).toBe('Final Draft');
@@ -447,6 +457,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ]);
       expect(second.inserted).toBe(0);
       expect(second.updated).toBe(1);
+      expect(second.batch_duplicates).toEqual([]);
+      expect(second.items[0]?.published_at_source).toBe('preserved');
 
       const [afterSecond] = await listItems(env.DB, 'idempotent');
       expect(afterSecond?.title).toBe('Edited Title');
@@ -454,11 +466,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(afterSecond?.created_at).toBe(afterFirst?.created_at);
 
       // Re-publish same guid with pubDateExplicit: true -> updates published_at
-      await publishItems(env.DB, 'idempotent', [
+      const third = await publishItems(env.DB, 'idempotent', [
         makeItem('g1', 'Republished Title', '2026-03-01T00:00:00.000Z', {
           pubDateExplicit: true,
         }),
       ]);
+      expect(third.items[0]?.published_at_source).toBe('explicit');
       const [afterThird] = await listItems(env.DB, 'idempotent');
       expect(afterThird?.title).toBe('Republished Title');
       expect(afterThird?.published_at).toBe('2026-03-01T00:00:00.000Z');
@@ -499,6 +512,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ]);
       expect(r2.inserted).toBe(2);
       expect(r2.pruned).toBe(2);
+      expect(r2.pruned_guids).toEqual(['i2', 'i1']);
 
       const remaining = await listItems(env.DB, 'small-window');
       expect(remaining.map((x) => x.guid)).toEqual(['i5', 'i4', 'i3']);
@@ -545,7 +559,16 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(rNoop.updated).toBe(0);
       expect(rNoop.unchanged).toBe(1);
       expect(rNoop.pruned).toBe(0);
-      expect(rNoop.items).toEqual([{ guid: 'u1', title: 'Same Title', action: 'unchanged' }]);
+      expect(rNoop.pruned_guids).toEqual([]);
+      expect(rNoop.items).toEqual([
+        {
+          guid: 'u1',
+          title: 'Same Title',
+          action: 'unchanged',
+          published_at: '2026-01-01T00:00:00.000Z',
+          published_at_source: 'preserved',
+        },
+      ]);
 
       // Revision count should still be 2 (create_channel + initial publish)
       const revsAfterNoop = await listRevisions(env.DB, 'noop-test', 10);
@@ -562,8 +585,20 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(rMixed.updated).toBe(0);
       expect(rMixed.unchanged).toBe(1);
       expect(rMixed.items).toEqual([
-        { guid: 'u1', title: 'Same Title', action: 'unchanged' },
-        { guid: 'u2', title: 'New Item', action: 'inserted' },
+        {
+          guid: 'u1',
+          title: 'Same Title',
+          action: 'unchanged',
+          published_at: '2026-01-01T00:00:00.000Z',
+          published_at_source: 'preserved',
+        },
+        {
+          guid: 'u2',
+          title: 'New Item',
+          action: 'inserted',
+          published_at: '2026-01-02T00:00:00.000Z',
+          published_at_source: 'server_default',
+        },
       ]);
 
       const revsAfterMixed = await listRevisions(env.DB, 'noop-test', 10);

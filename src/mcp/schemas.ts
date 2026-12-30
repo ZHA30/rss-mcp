@@ -25,6 +25,14 @@ export const getChannelShape = {
     .describe(
       'Previously loaded global instructions version (from list_channels, get_global_instructions, or a prior get_channel) to skip repeating unchanged global instructions.',
     ),
+  known_instructions_hash: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe(
+      'Previously loaded channel instructions_hash (from list_channels, upsert_channel, or a prior get_channel) to skip repeating unchanged channel instructions.',
+    ),
   revisions_limit: z
     .number()
     .int()
@@ -150,7 +158,9 @@ export const listItemsShape = {
     .trim()
     .max(200)
     .optional()
-    .describe('Optional case-insensitive keyword filter matching item title or summary (max 200 chars).'),
+    .describe(
+      'Optional case-insensitive keyword filter matching item title, summary, link, or body content (max 200 chars).',
+    ),
   since: z
     .string()
     .trim()

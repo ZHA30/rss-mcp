@@ -15,6 +15,7 @@ import { computeNextVersionTag } from './version-tag.js';
 export const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
 export const MAX_REVISIONS = 30;
 export const ARCHIVE_RETENTION_DAYS = 7;
+export const MAX_CHANNEL_INSTRUCTIONS_LENGTH = 4000;
 
 export function computePurgeAfter(
   archivedAt: string | null,

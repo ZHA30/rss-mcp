@@ -63,10 +63,19 @@ export interface RecentItemTitle {
   published_at: string;
 }
 
+export type PublishedAtSource = 'explicit' | 'preserved' | 'server_default';
+
 export interface PublishedItemSummary {
   guid: string;
   title: string;
   action: 'inserted' | 'updated' | 'unchanged';
+  published_at: string;
+  published_at_source: PublishedAtSource;
+}
+
+export interface BatchDuplicateInfo {
+  guid: string;
+  count: number;
 }
 
 export interface PublishItemsResult {
@@ -77,6 +86,8 @@ export interface PublishItemsResult {
   updated: number;
   unchanged: number;
   pruned: number;
+  pruned_guids: string[];
+  batch_duplicates: BatchDuplicateInfo[];
   items: PublishedItemSummary[];
 }
 
@@ -135,8 +146,8 @@ function buildListItemsWhere(
     const escaped = trimmedQuery.replace(/[\\%_]/g, '\\$&');
     const pattern = `%${escaped}%`;
     whereSql +=
-      " AND (LOWER(title) LIKE LOWER(?) ESCAPE '\\' OR LOWER(summary) LIKE LOWER(?) ESCAPE '\\')";
-    binds.push(pattern, pattern);
+      " AND (LOWER(title) LIKE LOWER(?) ESCAPE '\\' OR LOWER(summary) LIKE LOWER(?) ESCAPE '\\' OR LOWER(link) LIKE LOWER(?) ESCAPE '\\' OR LOWER(content_md) LIKE LOWER(?) ESCAPE '\\' OR LOWER(content_html) LIKE LOWER(?) ESCAPE '\\')";
+    binds.push(pattern, pattern, pattern, pattern, pattern);
   }
 
   return { whereSql, binds };
@@ -262,17 +273,27 @@ export async function publishItems(
         updated: 0,
         unchanged: 0,
         pruned: 0,
+        pruned_guids: [],
+        batch_duplicates: [],
         items: [],
       };
     }
 
-    // Deduplicate within batch by guid (last wins)
+    // Deduplicate within batch by guid (last wins) while recording duplicate counts
     const dedupMap = new Map<string, PreparedItem>();
+    const guidCounts = new Map<string, number>();
     for (const item of preparedItems) {
+      guidCounts.set(item.guid, (guidCounts.get(item.guid) ?? 0) + 1);
       dedupMap.delete(item.guid);
       dedupMap.set(item.guid, item);
     }
     const batchItems = Array.from(dedupMap.values());
+    const batchDuplicates: BatchDuplicateInfo[] = [];
+    for (const [guid, count] of guidCounts) {
+      if (count > 1) {
+        batchDuplicates.push({ guid, count });
+      }
+    }
 
     // Fetch all existing items in channel (max_items <= 500) to support exact rolling prune & before snapshots
     const { results: existingRows } = await db
@@ -313,6 +334,9 @@ export async function publishItems(
         const effectivePublishedAt = item.pubDateExplicit
           ? item.published_at
           : existing.published_at;
+        const publishedAtSource: PublishedAtSource = item.pubDateExplicit
+          ? 'explicit'
+          : 'preserved';
 
         const isUnchanged =
           item.title === beforeSnapshot.title &&
@@ -331,7 +355,13 @@ export async function publishItems(
 
         if (isUnchanged) {
           unchanged++;
-          resultItems.push({ guid: item.guid, title: item.title, action: 'unchanged' });
+          resultItems.push({
+            guid: item.guid,
+            title: item.title,
+            action: 'unchanged',
+            published_at: effectivePublishedAt,
+            published_at_source: publishedAtSource,
+          });
           continue;
         }
 
@@ -394,8 +424,17 @@ export async function publishItems(
         });
         postState.set(item.guid, { sortId: existing.id, snapshot: afterSnapshot });
         updated++;
-        resultItems.push({ guid: item.guid, title: item.title, action: 'updated' });
+        resultItems.push({
+          guid: item.guid,
+          title: item.title,
+          action: 'updated',
+          published_at: afterSnapshot.published_at,
+          published_at_source: publishedAtSource,
+        });
       } else {
+        const publishedAtSource: PublishedAtSource = item.pubDateExplicit
+          ? 'explicit'
+          : 'server_default';
         const afterSnapshot: ItemSnapshot = {
           guid: item.guid,
           guid_is_permalink: item.guid_is_permalink,
@@ -456,7 +495,13 @@ export async function publishItems(
         });
         postState.set(item.guid, { sortId: nextVirtualId++, snapshot: afterSnapshot });
         inserted++;
-        resultItems.push({ guid: item.guid, title: item.title, action: 'inserted' });
+        resultItems.push({
+          guid: item.guid,
+          title: item.title,
+          action: 'inserted',
+          published_at: afterSnapshot.published_at,
+          published_at_source: publishedAtSource,
+        });
       }
     }
 
@@ -470,6 +515,7 @@ export async function publishItems(
 
     const toPrune = ordered.slice(channel.max_items);
     const pruned = toPrune.length;
+    const prunedGuids = toPrune.map((entry) => entry.snapshot.guid);
 
     if (inserted === 0 && updated === 0 && pruned === 0) {
       return {
@@ -480,6 +526,8 @@ export async function publishItems(
         updated: 0,
         unchanged,
         pruned: 0,
+        pruned_guids: [],
+        batch_duplicates: batchDuplicates,
         items: resultItems,
       };
     }
@@ -568,6 +616,8 @@ export async function publishItems(
       updated,
       unchanged,
       pruned,
+      pruned_guids: prunedGuids,
+      batch_duplicates: batchDuplicates,
       items: resultItems,
     };
   });

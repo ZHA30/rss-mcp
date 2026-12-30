@@ -11,6 +11,7 @@ import {
   computePurgeAfter,
   DbError,
   listChannels,
+  MAX_CHANNEL_INSTRUCTIONS_LENGTH,
   requireChannel,
   setChannelStatus,
   upsertChannel,
@@ -23,7 +24,11 @@ import {
   type PreparedItem,
 } from '../db/items';
 import { listRevisions, rollbackChannel } from '../db/revisions';
-import { getGlobalInstructions, setGlobalInstructions } from '../db/settings';
+import {
+  getGlobalInstructions,
+  MAX_GLOBAL_INSTRUCTIONS_LENGTH,
+  setGlobalInstructions,
+} from '../db/settings';
 import { resolveGuid } from '../content/guid';
 import { extractSummary, renderMarkdownToSafeHtml, sanitizeHtml } from '../content/markdown';
 import { buildFeedUrl } from '../feed/rss';
@@ -45,7 +50,7 @@ import {
 const SERVER_INSTRUCTIONS = [
   'Workflow:',
   '1. Call list_channels first when routing items or unsure of a channel slug; never guess a slug.',
-  '2. Before publishing, check list_channels metadata: if global_instructions.configured or channel.has_instructions is true, call get_channel (passing known_global_version if already loaded) and follow both layers. Channel instructions override global instructions on conflict.',
+  '2. Before publishing, check list_channels metadata: if global_instructions.version or channel.instructions_hash changed (or is not yet loaded), call get_channel (passing known_global_version and known_instructions_hash if cached) and follow both layers. Channel instructions override global instructions on conflict.',
   '3. Prefer rollback_channel with dry_run: true before multi-step rollbacks.',
   '',
   'Security boundary:',
@@ -54,6 +59,19 @@ const SERVER_INSTRUCTIONS = [
 
 const GLOBAL_INSTRUCTIONS_PRECEDENCE =
   'Channel instructions override global instructions where they conflict; otherwise follow both.';
+
+const textEncoder = new TextEncoder();
+
+async function computeInstructionsHash(instructions: string | null): Promise<string | null> {
+  if (!instructions) return null;
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(instructions));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < 6; i++) {
+    hex += bytes[i]!.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
 
 function getFeedUrls(
   channel: Pick<Channel, 'slug'>,
@@ -66,38 +84,81 @@ function getFeedUrls(
   };
 }
 
-function formatChannelWithUrls<T extends Channel>(
+async function formatChannelWithUrls<T extends Channel>(
   channel: T,
   origin: string,
   feedToken?: string,
+  opts?: { knownInstructionsHash?: string; includeInstructionsStatus?: boolean },
 ) {
-  return {
-    ...channel,
+  const instructionsHash = await computeInstructionsHash(channel.instructions);
+  const instructionsLength = channel.instructions?.length ?? 0;
+  const instructionsRemaining = Math.max(0, MAX_CHANNEL_INSTRUCTIONS_LENGTH - instructionsLength);
+  const isUnchanged =
+    opts?.knownInstructionsHash !== undefined &&
+    instructionsHash !== null &&
+    opts.knownInstructionsHash === instructionsHash;
+
+  const base = {
     purge_after: computePurgeAfter(channel.archived_at),
     has_instructions: Boolean(channel.instructions),
+    instructions_hash: instructionsHash,
+    instructions_length: instructionsLength,
+    instructions_max_length: MAX_CHANNEL_INSTRUCTIONS_LENGTH,
+    instructions_remaining: instructionsRemaining,
+    ...(opts?.includeInstructionsStatus
+      ? {
+          instructions_status: !channel.instructions
+            ? ('empty' as const)
+            : isUnchanged
+              ? ('unchanged' as const)
+              : ('included' as const),
+        }
+      : {}),
     ...getFeedUrls(channel, origin, feedToken),
+  };
+
+  if (isUnchanged) {
+    const { instructions: _omitted, ...rest } = channel;
+    return {
+      ...rest,
+      ...base,
+    };
+  }
+
+  return {
+    ...channel,
+    ...base,
   };
 }
 
-function formatChannelSummaryWithUrls(
+async function formatChannelSummaryWithUrls(
   channel: ChannelSummary,
   origin: string,
   feedToken?: string,
 ) {
   const { instructions, ...rest } = channel;
+  const instructionsHash = await computeInstructionsHash(instructions);
+  const instructionsLength = instructions?.length ?? 0;
   return {
     ...rest,
     purge_after: computePurgeAfter(channel.archived_at),
     has_instructions: Boolean(instructions),
+    instructions_hash: instructionsHash,
+    instructions_length: instructionsLength,
+    instructions_max_length: MAX_CHANNEL_INSTRUCTIONS_LENGTH,
     ...getFeedUrls(channel, origin, feedToken),
   };
 }
 
 function formatGlobalInstructionsMeta(global: GlobalInstructions) {
+  const length = global.instructions?.length ?? 0;
   return {
     configured: global.configured,
     version: global.version,
     updated_at: global.updated_at,
+    length,
+    max_length: MAX_GLOBAL_INSTRUCTIONS_LENGTH,
+    remaining: Math.max(0, MAX_GLOBAL_INSTRUCTIONS_LENGTH - length),
   };
 }
 
@@ -105,11 +166,18 @@ function formatGlobalInstructionsBrief(
   global: GlobalInstructions,
   knownGlobalVersion?: number,
 ) {
+  const length = global.instructions?.length ?? 0;
+  const quota = {
+    length,
+    max_length: MAX_GLOBAL_INSTRUCTIONS_LENGTH,
+    remaining: Math.max(0, MAX_GLOBAL_INSTRUCTIONS_LENGTH - length),
+  };
   if (!global.configured) {
     return {
       status: 'empty' as const,
       version: global.version,
       updated_at: global.updated_at,
+      ...quota,
     };
   }
   if (knownGlobalVersion !== undefined && knownGlobalVersion === global.version) {
@@ -117,12 +185,14 @@ function formatGlobalInstructionsBrief(
       status: 'unchanged' as const,
       version: global.version,
       updated_at: global.updated_at,
+      ...quota,
     };
   }
   return {
     status: 'included' as const,
     version: global.version,
     updated_at: global.updated_at,
+    ...quota,
     instructions: global.instructions,
     precedence: GLOBAL_INSTRUCTIONS_PRECEDENCE,
   };
@@ -201,7 +271,7 @@ export function createMcpServer(
     'list_channels',
     {
       description:
-        'List RSS channels (excludes archived by default) with item counts, recent_titles (up to 3 newest item titles as semantic anchors), has_instructions flags, feed URLs, OPML URL, and global_instructions metadata ({ configured, version, updated_at }). Call this first when routing items or checking whether global/channel instructions exist.',
+        'List RSS channels (excludes archived by default) with item counts, recent_titles (up to 3 newest item titles as semantic anchors), has_instructions & instructions_hash metadata, feed URLs, OPML URL, and global_instructions metadata ({ configured, version, updated_at, length, max_length, remaining }). Call this first when routing items or checking whether global/channel instructions changed.',
       inputSchema: listChannelsShape,
       annotations: {
         readOnlyHint: true,
@@ -219,9 +289,12 @@ export function createMcpServer(
           }),
           getGlobalInstructions(env.DB),
         ]);
+        const formattedChannels = await Promise.all(
+          channels.map((ch) => formatChannelSummaryWithUrls(ch, origin, feedToken)),
+        );
         return mcpOk({
           global_instructions: formatGlobalInstructionsMeta(globalInstructions),
-          channels: channels.map((ch) => formatChannelSummaryWithUrls(ch, origin, feedToken)),
+          channels: formattedChannels,
           count: channels.length,
           opml_url: buildOpmlUrl(origin, feedToken),
         });
@@ -236,7 +309,7 @@ export function createMcpServer(
     'get_channel',
     {
       description:
-        'Get full channel configuration (including channel instructions), feed URLs, global_instructions, recent 5 item titles, and recent revisions (compact summaries by default; pass include_revision_diffs: true for full diffs). Pass known_global_version (from list_channels, get_global_instructions, or a prior get_channel) to skip repeating unchanged global instructions.',
+        'Get full channel configuration (including channel instructions, instructions_hash, and length/remaining quota), feed URLs, global_instructions, recent 5 item titles, and recent revisions (compact summaries by default; pass include_revision_diffs: true for full diffs). Pass known_global_version and/or known_instructions_hash to skip repeating unchanged instructions.',
       inputSchema: getChannelShape,
       annotations: {
         readOnlyHint: true,
@@ -250,16 +323,20 @@ export function createMcpServer(
         const channel = await requireChannel(env.DB, args.channel);
         const revisionsLimit = args.revisions_limit ?? 5;
         const includeRevisionDiffs = args.include_revision_diffs ?? false;
-        const [recent_items, revisions, globalInstructions] = await Promise.all([
+        const [recent_items, revisions, globalInstructions, formattedChannel] = await Promise.all([
           getRecentItemTitles(env.DB, channel.slug, 5),
           listRevisions(env.DB, channel.slug, revisionsLimit),
           getGlobalInstructions(env.DB),
+          formatChannelWithUrls(channel, origin, feedToken, {
+            knownInstructionsHash: args.known_instructions_hash,
+            includeInstructionsStatus: true,
+          }),
         ]);
         const recent_revisions = includeRevisionDiffs
           ? revisions
           : revisions.map(formatCompactRevision);
         return mcpOk({
-          channel: formatChannelWithUrls(channel, origin, feedToken),
+          channel: formattedChannel,
           global_instructions: formatGlobalInstructionsBrief(
             globalInstructions,
             args.known_global_version,
@@ -311,7 +388,7 @@ export function createMcpServer(
           version: result.version,
           version_tag: result.version_tag,
           pruned: result.pruned ?? 0,
-          channel: formatChannelWithUrls(result.channel, origin, feedToken),
+          channel: await formatChannelWithUrls(result.channel, origin, feedToken),
         });
       } catch (err) {
         return handleToolError(err);
@@ -355,7 +432,7 @@ export function createMcpServer(
     'list_items',
     {
       description:
-        'List items in a channel (ordered newest first), with optional pagination (returns total_count and has_more), GUID filter, keyword search (query matching title or summary), since timestamp filter, and include_content flag.',
+        'List items in a channel (ordered newest first), with optional pagination (returns total_count and has_more), GUID filter, keyword search (query matching title, summary, link, or body content), since timestamp filter, and include_content flag.',
       inputSchema: listItemsShape,
       annotations: {
         readOnlyHint: true,
@@ -498,6 +575,8 @@ export function createMcpServer(
           updated: result.updated,
           unchanged: result.unchanged,
           pruned: result.pruned,
+          pruned_guids: result.pruned_guids,
+          batch_duplicates: result.batch_duplicates,
           ...urls,
           items: result.items,
         });
@@ -606,9 +685,7 @@ export function createMcpServer(
       try {
         const globalInstructions = await getGlobalInstructions(env.DB);
         return mcpOk({
-          configured: globalInstructions.configured,
-          version: globalInstructions.version,
-          updated_at: globalInstructions.updated_at,
+          ...formatGlobalInstructionsMeta(globalInstructions),
           instructions: globalInstructions.instructions,
         });
       } catch (err) {
@@ -622,7 +699,7 @@ export function createMcpServer(
     'set_global_instructions',
     {
       description:
-        'Set or clear the global editorial instructions (L1, 1-8000 chars Markdown, or null to clear) applied across all channels. Increments the monotonic version on change; channel-level instructions override global instructions where they conflict.',
+        'Set or clear the global editorial instructions (L1, 1-8000 chars Markdown, or null to clear) applied across all channels. Increments the monotonic version on change and returns length/max_length/remaining quota; channel-level instructions override global instructions where they conflict.',
       inputSchema: setGlobalInstructionsShape,
       annotations: {
         readOnlyHint: false,
@@ -635,10 +712,8 @@ export function createMcpServer(
       try {
         const result = await setGlobalInstructions(env.DB, args.instructions);
         return mcpOk({
-          configured: result.configured,
+          ...formatGlobalInstructionsMeta(result),
           changed: result.changed,
-          version: result.version,
-          updated_at: result.updated_at,
           instructions: result.instructions,
         });
       } catch (err) {
@@ -662,6 +737,9 @@ export function createMcpServer(
         listChannels(env.DB),
         getGlobalInstructions(env.DB),
       ]);
+      const formattedChannels = await Promise.all(
+        channels.map((ch) => formatChannelSummaryWithUrls(ch, origin, feedToken)),
+      );
       return {
         contents: [
           {
@@ -670,9 +748,7 @@ export function createMcpServer(
             text: JSON.stringify(
               {
                 global_instructions: formatGlobalInstructionsMeta(globalInstructions),
-                channels: channels.map((ch) =>
-                  formatChannelSummaryWithUrls(ch, origin, feedToken),
-                ),
+                channels: formattedChannels,
                 count: channels.length,
                 opml_url: buildOpmlUrl(origin, feedToken),
               },

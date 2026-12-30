@@ -371,6 +371,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       configured: false,
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
     });
     expect(resourceDirectory.count).toBe(2);
     expect(resourceDirectory.opml_url).toBe(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
@@ -504,6 +507,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       configured: false,
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
     });
     expect(listed.data.opml_url).toBe(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
     const aiChannel = listed.data.channels.find((ch) => ch.slug === 'ai-news');
@@ -550,6 +556,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       status: 'empty',
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
     });
     expect(details.data.recent_items).toHaveLength(2);
     expect(details.data.recent_revisions.length).toBeGreaterThanOrEqual(3);
@@ -1268,10 +1277,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(typeof serverInstructions).toBe('string');
     expect(serverInstructions!.trim().length).toBeGreaterThan(0);
     expect(serverInstructions).toContain('list_channels');
-    expect(serverInstructions).toContain('global_instructions.configured');
-    expect(serverInstructions).toContain('has_instructions');
+    expect(serverInstructions).toContain('global_instructions.version');
+    expect(serverInstructions).toContain('instructions_hash');
     expect(serverInstructions).toContain('get_channel');
     expect(serverInstructions).toContain('known_global_version');
+    expect(serverInstructions).toContain('known_instructions_hash');
     expect(serverInstructions).toContain('dry_run');
 
     // 2. Create one channel with instructions and one without
@@ -1333,18 +1343,60 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       configured: false,
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
     });
     const resGuided = resourceDirectory.channels.find((c) => c.slug === 'guided-feed');
     expect(resGuided?.has_instructions).toBe(true);
+    expect(resGuided?.instructions_hash).toMatch(/^[a-f0-9]{12}$/);
+    expect(resGuided?.instructions_length).toBe(guideText.length);
+    expect(resGuided?.instructions_max_length).toBe(4000);
     expect('instructions' in (resGuided ?? {})).toBe(false);
 
-    // 4. get_channel returns full instructions and has_instructions inside channel
+    // 4. get_channel returns full instructions, hash, quota, and supports known_instructions_hash
     const detail = await callTool<{
-      channel: { slug: string; instructions: string | null; has_instructions: boolean };
+      channel: {
+        slug: string;
+        instructions?: string | null;
+        has_instructions: boolean;
+        instructions_hash: string | null;
+        instructions_status: string;
+        instructions_length: number;
+        instructions_max_length: number;
+        instructions_remaining: number;
+      };
     }>('get_channel', { channel: 'guided-feed' });
     expect(detail.isError).toBe(false);
     expect(detail.data.channel.instructions).toBe(guideText);
     expect(detail.data.channel.has_instructions).toBe(true);
+    expect(detail.data.channel.instructions_hash).toBe(resGuided?.instructions_hash);
+    expect(detail.data.channel.instructions_status).toBe('included');
+    expect(detail.data.channel.instructions_length).toBe(guideText.length);
+    expect(detail.data.channel.instructions_max_length).toBe(4000);
+    expect(detail.data.channel.instructions_remaining).toBe(4000 - guideText.length);
+
+    // Passing matching known_instructions_hash omits channel instructions body
+    const detailUnchanged = await callTool<{
+      channel: Record<string, unknown>;
+    }>('get_channel', {
+      channel: 'guided-feed',
+      known_instructions_hash: detail.data.channel.instructions_hash!,
+    });
+    expect(detailUnchanged.isError).toBe(false);
+    expect(detailUnchanged.data.channel.instructions_status).toBe('unchanged');
+    expect('instructions' in detailUnchanged.data.channel).toBe(false);
+
+    // Passing stale known_instructions_hash returns full body
+    const detailStale = await callTool<{
+      channel: { instructions?: string | null; instructions_status: string };
+    }>('get_channel', {
+      channel: 'guided-feed',
+      known_instructions_hash: '000000000000',
+    });
+    expect(detailStale.isError).toBe(false);
+    expect(detailStale.data.channel.instructions_status).toBe('included');
+    expect(detailStale.data.channel.instructions).toBe(guideText);
 
     // 5. resources/read on rss://channels/<slug>/instructions returns markdown text
     const instRes = await mcpRequest<{
@@ -1400,6 +1452,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       configured: false,
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
       instructions: null,
     });
 
@@ -1421,6 +1476,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       status: 'empty',
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
     });
 
     // 2. Clearing when already unconfigured is a no-op; whitespace-only string is rejected
@@ -1437,6 +1495,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       changed: false,
       version: 0,
       updated_at: null,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
       instructions: null,
     });
 
@@ -1452,6 +1513,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       changed: boolean;
       version: number;
       updated_at: string | null;
+      length: number;
+      max_length: number;
+      remaining: number;
       instructions: string | null;
     }>('set_global_instructions', { instructions: `  ${v1Text}  ` });
     expect(setV1.isError).toBe(false);
@@ -1459,6 +1523,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(setV1.data.changed).toBe(true);
     expect(setV1.data.version).toBe(1);
     expect(setV1.data.updated_at).toBeTruthy();
+    expect(setV1.data.length).toBe(v1Text.length);
+    expect(setV1.data.max_length).toBe(8000);
+    expect(setV1.data.remaining).toBe(8000 - v1Text.length);
     expect(setV1.data.instructions).toBe(v1Text);
 
     // Identical write is a no-op
@@ -1483,6 +1550,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       configured: true,
       version: 1,
       updated_at: setV1.data.updated_at,
+      length: v1Text.length,
+      max_length: 8000,
+      remaining: 8000 - v1Text.length,
       instructions: v1Text,
     });
 
@@ -1503,6 +1573,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       configured: true,
       version: 1,
       updated_at: setV1.data.updated_at,
+      length: v1Text.length,
+      max_length: 8000,
+      remaining: 8000 - v1Text.length,
     });
     expect('instructions' in listedV1.data.global_instructions).toBe(false);
 
@@ -1519,6 +1592,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       status: 'included',
       version: 1,
       updated_at: setV1.data.updated_at,
+      length: v1Text.length,
+      max_length: 8000,
+      remaining: 8000 - v1Text.length,
       instructions: v1Text,
       precedence:
         'Channel instructions override global instructions where they conflict; otherwise follow both.',
@@ -1533,6 +1609,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       status: 'unchanged',
       version: 1,
       updated_at: setV1.data.updated_at,
+      length: v1Text.length,
+      max_length: 8000,
+      remaining: 8000 - v1Text.length,
     });
     expect('instructions' in chUnchangedV1.data.global_instructions).toBe(false);
     expect('precedence' in chUnchangedV1.data.global_instructions).toBe(false);
@@ -1558,6 +1637,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       status: 'included',
       version: 2,
       updated_at: setV2.data.updated_at,
+      length: v2Text.length,
+      max_length: 8000,
+      remaining: 8000 - v2Text.length,
       instructions: v2Text,
       precedence:
         'Channel instructions override global instructions where they conflict; otherwise follow both.',
@@ -1591,7 +1673,103 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       status: 'empty',
       version: 3,
       updated_at: clearedGlobal.data.updated_at,
+      length: 0,
+      max_length: 8000,
+      remaining: 8000,
     });
+  });
+
+  it('reports publish_items receipt details (batch_duplicates, pruned_guids, published_at_source) and searches body/link in list_items', async () => {
+    await callTool('upsert_channel', {
+      channel: 'receipt-feed',
+      title: 'Receipt Feed',
+      description: 'Tests publish receipt details and full-text query',
+      max_items: 2,
+      language: 'en-US',
+      tags: ['test'],
+    });
+
+    const pub = await callTool<{
+      inserted: number;
+      pruned: number;
+      pruned_guids: string[];
+      batch_duplicates: Array<{ guid: string; count: number }>;
+      items: Array<{
+        guid: string;
+        title: string;
+        action: string;
+        published_at: string;
+        published_at_source: string;
+      }>;
+    }>('publish_items', {
+      channel: 'receipt-feed',
+      items: [
+        {
+          guid: 'dup-1',
+          title: 'Draft One',
+          content_md: 'Initial body',
+          published_at: '2026-12-28T00:00:00.000Z',
+        },
+        {
+          guid: 'dup-1',
+          title: 'Final One',
+          link: 'https://unique-domain.example.org/articles/alpha-99',
+          content_md: 'Unique markdown needle: zephyr-token-42.',
+          published_at: '2026-12-28T01:00:00.000Z',
+        },
+        {
+          guid: 'auto-ts',
+          title: 'Server Timestamp Item',
+          content_html: '<p>Unique html needle: quasar-signal-77</p>',
+        },
+      ],
+    });
+    expect(pub.isError).toBe(false);
+    expect(pub.data.inserted).toBe(2);
+    expect(pub.data.pruned).toBe(0);
+    expect(pub.data.pruned_guids).toEqual([]);
+    expect(pub.data.batch_duplicates).toEqual([{ guid: 'dup-1', count: 2 }]);
+    const byGuid = new Map(pub.data.items.map((i) => [i.guid, i]));
+    expect(byGuid.get('dup-1')?.published_at_source).toBe('explicit');
+    expect(byGuid.get('auto-ts')?.published_at_source).toBe('server_default');
+
+    // list_items query matches link, content_md, and content_html without include_content
+    const byLink = await callTool<{ items: Array<{ guid: string }> }>('list_items', {
+      channel: 'receipt-feed',
+      query: 'alpha-99',
+    });
+    expect(byLink.data.items.map((i) => i.guid)).toEqual(['dup-1']);
+
+    const byMdBody = await callTool<{ items: Array<{ guid: string }> }>('list_items', {
+      channel: 'receipt-feed',
+      query: 'zephyr-token-42',
+    });
+    expect(byMdBody.data.items.map((i) => i.guid)).toEqual(['dup-1']);
+
+    const byHtmlBody = await callTool<{ items: Array<{ guid: string }> }>('list_items', {
+      channel: 'receipt-feed',
+      query: 'quasar-signal-77',
+    });
+    expect(byHtmlBody.data.items.map((i) => i.guid)).toEqual(['auto-ts']);
+
+    // Publishing a 3rd newer item prunes dup-1 and returns pruned_guids
+    const pubPrune = await callTool<{
+      pruned: number;
+      pruned_guids: string[];
+    }>('publish_items', {
+      channel: 'receipt-feed',
+      items: [
+        {
+          guid: 'newest-3',
+          title: 'Newest Item',
+          content_md: 'Latest news',
+          published_at: '2026-12-30T12:00:00.000Z',
+        },
+      ],
+    });
+    expect(pubPrune.isError).toBe(false);
+    expect(pubPrune.data.pruned).toBe(1);
+    expect(pubPrune.data.pruned_guids).toEqual(['dup-1']);
   });
 
   it('serves /favicon.ico and /favicon.svg (GET and HEAD)', async () => {
