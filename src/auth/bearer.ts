@@ -42,7 +42,7 @@ export async function verifyBearerToken(
 }
 
 /**
- * Verify private feed access via either `?token=<FEED_TOKEN>` query parameter
+ * Verify feed and OPML access via either `?token=<FEED_TOKEN>` query parameter
  * or `Authorization: Bearer <FEED_TOKEN>` header using constant-time comparison.
  * Fails closed if expectedFeedToken is missing/empty/whitespace.
  */

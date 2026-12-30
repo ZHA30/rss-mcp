@@ -99,14 +99,14 @@ function assertChannelActive(channel: Channel, operation: string): void {
     throw new DbError(
       'CHANNEL_NOT_ACTIVE',
       `Channel "${channel.slug}" is paused and cannot ${operation}. Change status to "active" first.`,
-      { slug: channel.slug, status: channel.status },
+      { channel: channel.slug, status: channel.status },
     );
   }
   if (channel.status === 'archived') {
     throw new DbError(
       'CHANNEL_ARCHIVED',
       `Channel "${channel.slug}" is archived and cannot ${operation}. Restore status to "active" first.`,
-      { slug: channel.slug, status: channel.status },
+      { channel: channel.slug, status: channel.status },
     );
   }
 }
@@ -538,7 +538,7 @@ export async function publishItems(
         throw new DbError(
           'CONFLICT',
           `Channel "${slug}" was modified concurrently. Please retry.`,
-          { slug, expected_version: channel.version },
+          { channel: slug, expected_version: channel.version },
         );
       }
       throw err;
@@ -548,7 +548,7 @@ export async function publishItems(
       throw new DbError(
         'CONFLICT',
         `Channel "${slug}" was modified concurrently. Please retry.`,
-        { slug, expected_version: channel.version },
+        { channel: slug, expected_version: channel.version },
       );
     }
 
@@ -583,7 +583,9 @@ export async function deleteItems(
   const seen = new Set<string>();
   for (const raw of guids) {
     if (typeof raw !== 'string' || raw.length === 0) {
-      throw new DbError('INVALID_INPUT', 'Each guid must be a non-empty string.', { slug });
+      throw new DbError('INVALID_INPUT', 'Each guid must be a non-empty string.', {
+        channel: slug,
+      });
     }
     if (!seen.has(raw)) {
       seen.add(raw);
@@ -595,7 +597,7 @@ export async function deleteItems(
     throw new DbError(
       'INVALID_INPUT',
       `deleteItems requires between 1 and 20 unique GUIDs (received ${uniqueGuids.length}).`,
-      { slug, count: uniqueGuids.length },
+      { channel: slug, count: uniqueGuids.length },
     );
   }
 
@@ -621,7 +623,7 @@ export async function deleteItems(
           ? `Item "${missingGuids[0]}" not found in channel "${slug}".`
           : `Items not found in channel "${slug}": ${missingGuids.join(', ')}.`;
       throw new DbError('ITEM_NOT_FOUND', message, {
-        slug,
+        channel: slug,
         ...(missingGuids.length === 1 ? { guid: missingGuids[0] } : {}),
         missing_guids: missingGuids,
       });
@@ -687,7 +689,7 @@ export async function deleteItems(
         throw new DbError(
           'CONFLICT',
           `Channel "${slug}" was modified concurrently. Please retry.`,
-          { slug, expected_version: channel.version },
+          { channel: slug, expected_version: channel.version },
         );
       }
       throw err;
@@ -697,7 +699,7 @@ export async function deleteItems(
       throw new DbError(
         'CONFLICT',
         `Channel "${slug}" was modified concurrently. Please retry.`,
-        { slug, expected_version: channel.version },
+        { channel: slug, expected_version: channel.version },
       );
     }
 

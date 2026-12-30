@@ -109,7 +109,7 @@ export async function rollbackChannel(
       throw new DbError(
         'CHANNEL_ARCHIVED',
         `Channel "${slug}" is archived and cannot be rolled back. Restore status to "active" or "paused" first.`,
-        { slug, status: channel.status },
+        { channel: slug, status: channel.status },
       );
     }
 
@@ -142,7 +142,7 @@ export async function rollbackChannel(
           'REVISION_NOT_FOUND',
           `Revision with version_tag "${tag}" not found for channel "${slug}".`,
           {
-            slug,
+            channel: slug,
             target_version: tag,
             available_revisions: recentRows,
           },
@@ -159,7 +159,7 @@ export async function rollbackChannel(
       throw new DbError(
         'INVALID_ROLLBACK',
         `Invalid target version ${target} for channel "${slug}" (current version: ${channel.version}). Must satisfy 1 <= targetVersion < ${channel.version}.`,
-        { slug, target_version: target, current_version: channel.version },
+        { channel: slug, target_version: target, current_version: channel.version },
       );
     }
 
@@ -204,7 +204,7 @@ export async function rollbackChannel(
       throw new DbError(
         'INVALID_ROLLBACK',
         `Cannot rollback channel "${slug}" to version ${target}: required revisions (${target + 1}..${channel.version}) are not all available in history (max retained: ${MAX_REVISIONS_PER_CHANNEL}).`,
-        { slug, target_version: target, current_version: channel.version },
+        { channel: slug, target_version: target, current_version: channel.version },
       );
     }
 
@@ -473,8 +473,7 @@ export async function rollbackChannel(
 
     const summary = `Rolled back channel from v${channel.version} to v${target}`;
 
-    const nextArchivedAt =
-      targetMeta.status === 'archived' ? (channel.archived_at ?? now) : null;
+    const nextArchivedAt = targetMeta.status === 'archived' ? now : null;
 
     const channelUpdateIndex = stmts.length;
     stmts.push(
@@ -520,7 +519,7 @@ export async function rollbackChannel(
         throw new DbError(
           'CONFLICT',
           `Channel "${slug}" was modified concurrently. Please retry.`,
-          { slug, expected_version: channel.version },
+          { channel: slug, expected_version: channel.version },
         );
       }
       throw err;
@@ -530,7 +529,7 @@ export async function rollbackChannel(
       throw new DbError(
         'CONFLICT',
         `Channel "${slug}" was modified concurrently. Please retry.`,
-        { slug, expected_version: channel.version },
+        { channel: slug, expected_version: channel.version },
       );
     }
 

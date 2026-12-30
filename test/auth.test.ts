@@ -176,7 +176,7 @@ describe('bearerAuthMiddleware', () => {
     const resEmptySecret = await app.request(
       '/mcp',
       { headers: { Authorization: 'Bearer mcp-secret-token' } },
-      { DB: {} as D1Database, MCP_TOKEN: '' },
+      { ...mockEnv, MCP_TOKEN: '' },
     );
     expect(resEmptySecret.status).toBe(401);
     expect(await resEmptySecret.json()).toEqual({ error: 'Unauthorized' });

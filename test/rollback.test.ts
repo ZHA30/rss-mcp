@@ -30,6 +30,11 @@ import {
   MAX_REVISIONS_PER_CHANNEL,
   rollbackChannel,
 } from '../src/db/revisions.js';
+import {
+  getGlobalInstructions,
+  MAX_GLOBAL_INSTRUCTIONS_LENGTH,
+  setGlobalInstructions,
+} from '../src/db/settings.js';
 import { computeNextVersionTag, formatDatePrefix } from '../src/db/version-tag.js';
 
 function makeItem(
@@ -62,6 +67,7 @@ function makeItem(
 describe('D1 data layer (channels, items, revisions & rollback)', () => {
   beforeEach(async () => {
     await env.DB.batch([
+      env.DB.prepare('DELETE FROM settings'),
       env.DB.prepare('DELETE FROM revisions'),
       env.DB.prepare('DELETE FROM items'),
       env.DB.prepare('DELETE FROM channels'),
@@ -92,7 +98,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         name: 'DbError',
         code: 'INVALID_INPUT',
         details: {
-          slug: 'tech-news',
+          channel: 'tech-news',
           missing_fields: ['max_items', 'language', 'tags'],
         },
       });
@@ -109,7 +115,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ).rejects.toMatchObject({
         code: 'INVALID_INPUT',
         details: {
-          slug: 'tech-news',
+          channel: 'tech-news',
           missing_fields: ['max_items'],
         },
       });
@@ -126,7 +132,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ).rejects.toMatchObject({
         code: 'INVALID_INPUT',
         details: {
-          slug: 'tech-news',
+          channel: 'tech-news',
           missing_fields: ['language'],
         },
       });
@@ -143,7 +149,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ).rejects.toMatchObject({
         code: 'INVALID_INPUT',
         details: {
-          slug: 'tech-news',
+          channel: 'tech-news',
           missing_fields: ['tags'],
         },
       });
@@ -404,7 +410,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         expect(err).toBeInstanceOf(DbError);
         const dbErr = err as DbError;
         expect(dbErr.code).toBe('CHANNEL_NOT_FOUND');
-        expect(dbErr.details?.available_slugs).toEqual(['real-chan']);
+        expect(dbErr.details?.channel).toBe('missing-chan');
+        expect(dbErr.details?.available_channels).toEqual(['real-chan']);
         expect(dbErr.message).toContain('real-chan');
       }
     });
@@ -1693,6 +1700,162 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       );
 
       expect(await getChannel(env.DB, 'cron-expired')).toBeNull();
+    });
+
+    it('chunks purgeExpiredArchivedChannels across batches of 20 channels', async () => {
+      const refNow = new Date('2026-12-30T03:00:00.000Z');
+      const expiredAt = new Date(refNow.getTime() - 10 * 86_400_000).toISOString();
+
+      for (let i = 1; i <= 25; i++) {
+        const slug = `batch-arch-${String(i).padStart(2, '0')}`;
+        await upsertChannel(env.DB, {
+          slug,
+          title: `Batch ${i}`,
+          description: 'Expired channel',
+          max_items: 10,
+          language: 'en-US',
+          tags: [],
+        });
+        await setChannelStatus(env.DB, slug, 'archived');
+        await env.DB.prepare('UPDATE channels SET archived_at = ? WHERE slug = ?')
+          .bind(expiredAt, slug)
+          .run();
+      }
+
+      const purged = await purgeExpiredArchivedChannels(env.DB, refNow);
+      expect(purged).toHaveLength(25);
+
+      const remaining = await listChannels(env.DB, { status: 'all' });
+      expect(remaining).toEqual([]);
+    });
+  });
+
+  describe('global instructions (settings table)', () => {
+    it('supports unconfigured v0, set v1, no-op v1, update v2, clear v3, clear no-op v3, re-set v4', async () => {
+      // Unconfigured state -> v0
+      const initial = await getGlobalInstructions(env.DB);
+      expect(initial).toEqual({
+        configured: false,
+        instructions: null,
+        version: 0,
+        updated_at: null,
+      });
+
+      // Clearing when unconfigured is a no-op and does not insert a row
+      const clearUnconfigured = await setGlobalInstructions(env.DB, null);
+      expect(clearUnconfigured).toEqual({
+        configured: false,
+        instructions: null,
+        version: 0,
+        updated_at: null,
+        changed: false,
+      });
+      const rowAfterClear = await env.DB.prepare(
+        'SELECT * FROM settings WHERE key = ?',
+      )
+        .bind('global_instructions')
+        .first();
+      expect(rowAfterClear).toBeNull();
+
+      // Set v1 (trims surrounding whitespace)
+      const v1 = await setGlobalInstructions(env.DB, '  Use concise Markdown summaries.  ');
+      expect(v1.configured).toBe(true);
+      expect(v1.instructions).toBe('Use concise Markdown summaries.');
+      expect(v1.version).toBe(1);
+      expect(v1.changed).toBe(true);
+      expect(v1.updated_at).toBeTruthy();
+
+      expect(await getGlobalInstructions(env.DB)).toEqual({
+        configured: true,
+        instructions: 'Use concise Markdown summaries.',
+        version: 1,
+        updated_at: v1.updated_at,
+      });
+
+      // No-op set with identical trimmed text keeps v1
+      const noopV1 = await setGlobalInstructions(env.DB, 'Use concise Markdown summaries.');
+      expect(noopV1).toEqual({
+        configured: true,
+        instructions: 'Use concise Markdown summaries.',
+        version: 1,
+        updated_at: v1.updated_at,
+        changed: false,
+      });
+
+      // Update -> v2
+      const v2 = await setGlobalInstructions(env.DB, 'Always include source attribution.');
+      expect(v2.configured).toBe(true);
+      expect(v2.instructions).toBe('Always include source attribution.');
+      expect(v2.version).toBe(2);
+      expect(v2.changed).toBe(true);
+
+      // Clear to null -> v3 (row retained for monotonic version)
+      const v3 = await setGlobalInstructions(env.DB, null);
+      expect(v3.configured).toBe(false);
+      expect(v3.instructions).toBeNull();
+      expect(v3.version).toBe(3);
+      expect(v3.changed).toBe(true);
+      expect(v3.updated_at).toBeTruthy();
+
+      expect(await getGlobalInstructions(env.DB)).toEqual({
+        configured: false,
+        instructions: null,
+        version: 3,
+        updated_at: v3.updated_at,
+      });
+
+      // Clear again -> no-op v3
+      const noopV3 = await setGlobalInstructions(env.DB, null);
+      expect(noopV3).toEqual({
+        configured: false,
+        instructions: null,
+        version: 3,
+        updated_at: v3.updated_at,
+        changed: false,
+      });
+
+      // Re-set -> v4
+      const v4 = await setGlobalInstructions(env.DB, 'Back with new global rules.');
+      expect(v4.configured).toBe(true);
+      expect(v4.instructions).toBe('Back with new global rules.');
+      expect(v4.version).toBe(4);
+      expect(v4.changed).toBe(true);
+    });
+
+    it('validates global instructions length and type', async () => {
+      await expect(setGlobalInstructions(env.DB, '')).rejects.toMatchObject({
+        name: 'DbError',
+        code: 'INVALID_INPUT',
+      });
+      await expect(setGlobalInstructions(env.DB, '   \n\t  ')).rejects.toMatchObject({
+        name: 'DbError',
+        code: 'INVALID_INPUT',
+      });
+      await expect(
+        setGlobalInstructions(env.DB, 'x'.repeat(MAX_GLOBAL_INSTRUCTIONS_LENGTH + 1)),
+      ).rejects.toMatchObject({
+        name: 'DbError',
+        code: 'INVALID_INPUT',
+      });
+      await expect(
+        setGlobalInstructions(env.DB, undefined as unknown as string),
+      ).rejects.toMatchObject({
+        name: 'DbError',
+        code: 'INVALID_INPUT',
+      });
+      await expect(
+        setGlobalInstructions(env.DB, 123 as unknown as string),
+      ).rejects.toMatchObject({
+        name: 'DbError',
+        code: 'INVALID_INPUT',
+      });
+
+      // Exactly MAX_GLOBAL_INSTRUCTIONS_LENGTH chars is accepted
+      const exact = 'a'.repeat(MAX_GLOBAL_INSTRUCTIONS_LENGTH);
+      const res = await setGlobalInstructions(env.DB, exact);
+      expect(res.configured).toBe(true);
+      expect(res.version).toBe(1);
+      expect(res.instructions).toBe(exact);
     });
   });
 });

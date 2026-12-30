@@ -288,8 +288,8 @@ export async function requireChannel(db: D1Database, slug: string): Promise<Chan
         ? `Available channels: ${availableSlugs.join(', ')}`
         : 'No active channels exist yet.';
     throw new DbError('CHANNEL_NOT_FOUND', `Channel "${slug}" not found. ${hint}`, {
-      slug,
-      available_slugs: availableSlugs,
+      channel: slug,
+      available_channels: availableSlugs,
     });
   }
   return channel;
@@ -317,13 +317,13 @@ function validateHttpUrl(value: string, field: string, slug: string): void {
     parsed = new URL(value);
   } catch {
     throw new DbError('INVALID_INPUT', `${field} must be a valid http(s) URL.`, {
-      slug,
+      channel: slug,
       [field]: value,
     });
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new DbError('INVALID_INPUT', `${field} must use http or https protocol.`, {
-      slug,
+      channel: slug,
       [field]: value,
     });
   }
@@ -336,7 +336,7 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
   if (input.ttl !== undefined && input.ttl !== null) {
     if (!Number.isInteger(input.ttl) || input.ttl < 1 || input.ttl > 10080) {
       throw new DbError('INVALID_INPUT', 'ttl must be an integer between 1 and 10080 minutes.', {
-        slug: input.slug,
+        channel: input.slug,
         ttl: input.ttl,
       });
     }
@@ -349,12 +349,12 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
   }
   if (typeof input.title === 'string' && input.title.trim().length > 200) {
     throw new DbError('INVALID_INPUT', 'title must be between 1 and 200 characters.', {
-      slug: input.slug,
+      channel: input.slug,
     });
   }
   if (typeof input.description === 'string' && input.description.trim().length > 1000) {
     throw new DbError('INVALID_INPUT', 'description must be between 1 and 1000 characters.', {
-      slug: input.slug,
+      channel: input.slug,
     });
   }
   if (input.instructions !== undefined && input.instructions !== null) {
@@ -366,7 +366,7 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
       throw new DbError(
         'INVALID_INPUT',
         'instructions must be between 1 and 4000 characters (or null to clear).',
-        { slug: input.slug },
+        { channel: input.slug },
       );
     }
   }
@@ -375,7 +375,7 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
     (!Array.isArray(input.tags) || input.tags.some((t) => typeof t !== 'string'))
   ) {
     throw new DbError('INVALID_INPUT', 'tags must be an array of strings.', {
-      slug: input.slug,
+      channel: input.slug,
     });
   }
 }
@@ -389,7 +389,7 @@ export async function upsertChannel(
     throw new DbError(
       'INVALID_SLUG',
       `Invalid channel slug "${input.slug}". Must be 2-64 chars, lowercase alphanumeric and hyphens, no leading/trailing hyphen.`,
-      { slug: input.slug },
+      { channel: input.slug },
     );
   }
 
@@ -422,7 +422,7 @@ export async function upsertChannel(
         throw new DbError(
           'INVALID_INPUT',
           `Creating a new channel requires all 5 configuration fields with no server defaults. Missing: ${specs}.`,
-          { slug: input.slug, missing_fields: missingFields },
+          { channel: input.slug, missing_fields: missingFields },
         );
       }
 
@@ -512,7 +512,7 @@ export async function upsertChannel(
       } catch (err) {
         if (err instanceof Error && err.message.includes('UNIQUE constraint failed')) {
           throw new DbError('CONFLICT', `Channel "${input.slug}" was created concurrently.`, {
-            slug: input.slug,
+            channel: input.slug,
           });
         }
         throw err;
@@ -526,18 +526,18 @@ export async function upsertChannel(
       throw new DbError(
         'CHANNEL_ARCHIVED',
         `Channel "${existing.slug}" is archived and cannot be updated. Restore status to "active" or "paused" first.`,
-        { slug: existing.slug, status: existing.status },
+        { channel: existing.slug, status: existing.status },
       );
     }
 
     if (input.title !== undefined && input.title.trim().length === 0) {
-      throw new DbError('INVALID_INPUT', 'title cannot be empty.', { slug: input.slug });
+      throw new DbError('INVALID_INPUT', 'title cannot be empty.', { channel: input.slug });
     }
     if (input.description !== undefined && input.description.trim().length === 0) {
-      throw new DbError('INVALID_INPUT', 'description cannot be empty.', { slug: input.slug });
+      throw new DbError('INVALID_INPUT', 'description cannot be empty.', { channel: input.slug });
     }
     if (input.language !== undefined && input.language.trim().length === 0) {
-      throw new DbError('INVALID_INPUT', 'language cannot be empty.', { slug: input.slug });
+      throw new DbError('INVALID_INPUT', 'language cannot be empty.', { channel: input.slug });
     }
 
     const nextTitle = input.title !== undefined ? input.title.trim() : existing.title;
@@ -708,7 +708,7 @@ export async function upsertChannel(
         throw new DbError(
           'CONFLICT',
           `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-          { slug: existing.slug, expected_version: existing.version },
+          { channel: existing.slug, expected_version: existing.version },
         );
       }
       throw err;
@@ -718,7 +718,7 @@ export async function upsertChannel(
       throw new DbError(
         'CONFLICT',
         `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-        { slug: existing.slug, expected_version: existing.version },
+        { channel: existing.slug, expected_version: existing.version },
       );
     }
 
@@ -756,7 +756,7 @@ export async function setChannelStatus(
 ): Promise<SetChannelStatusResult> {
   if (status !== 'active' && status !== 'paused' && status !== 'archived') {
     throw new DbError('INVALID_INPUT', `Invalid channel status "${String(status)}".`, {
-      slug,
+      channel: slug,
       status,
     });
   }
@@ -817,7 +817,7 @@ export async function setChannelStatus(
         throw new DbError(
           'CONFLICT',
           `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-          { slug: existing.slug, expected_version: existing.version },
+          { channel: existing.slug, expected_version: existing.version },
         );
       }
       throw err;
@@ -827,7 +827,7 @@ export async function setChannelStatus(
       throw new DbError(
         'CONFLICT',
         `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-        { slug: existing.slug, expected_version: existing.version },
+        { channel: existing.slug, expected_version: existing.version },
       );
     }
 
@@ -864,43 +864,49 @@ export async function purgeExpiredArchivedChannels(
     return [];
   }
 
-  const stmts: D1PreparedStatement[] = [];
-  for (const slug of slugs) {
-    stmts.push(
-      db
-        .prepare(
-          `DELETE FROM revisions
-           WHERE channel_slug IN (
-             SELECT slug FROM channels
-             WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
-           )`,
-        )
-        .bind(slug, cutoff),
-      db
-        .prepare(
-          `DELETE FROM items
-           WHERE channel_slug IN (
-             SELECT slug FROM channels
-             WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
-           )`,
-        )
-        .bind(slug, cutoff),
-      db
-        .prepare(
-          `DELETE FROM channels
-           WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?`,
-        )
-        .bind(slug, cutoff),
-    );
-  }
-
-  const batchResults = await db.batch(stmts);
+  const PURGE_BATCH_SIZE = 20;
   const purged: string[] = [];
-  for (let i = 0; i < slugs.length; i++) {
-    const channelDeleteResult = batchResults[i * 3 + 2];
-    if ((channelDeleteResult?.meta.changes ?? 0) > 0) {
-      purged.push(slugs[i]!);
+
+  for (let offset = 0; offset < slugs.length; offset += PURGE_BATCH_SIZE) {
+    const chunk = slugs.slice(offset, offset + PURGE_BATCH_SIZE);
+    const stmts: D1PreparedStatement[] = [];
+    for (const slug of chunk) {
+      stmts.push(
+        db
+          .prepare(
+            `DELETE FROM revisions
+             WHERE channel_slug IN (
+               SELECT slug FROM channels
+               WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
+             )`,
+          )
+          .bind(slug, cutoff),
+        db
+          .prepare(
+            `DELETE FROM items
+             WHERE channel_slug IN (
+               SELECT slug FROM channels
+               WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
+             )`,
+          )
+          .bind(slug, cutoff),
+        db
+          .prepare(
+            `DELETE FROM channels
+             WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?`,
+          )
+          .bind(slug, cutoff),
+      );
+    }
+
+    const batchResults = await db.batch(stmts);
+    for (let i = 0; i < chunk.length; i++) {
+      const channelDeleteResult = batchResults[i * 3 + 2];
+      if ((channelDeleteResult?.meta.changes ?? 0) > 0) {
+        purged.push(chunk[i]!);
+      }
     }
   }
+
   return purged;
 }

@@ -175,6 +175,24 @@ export interface RevisionRecord {
   created_at: string;
 }
 
+export interface SettingRow {
+  key: string;
+  value: string | null;
+  version: number;
+  updated_at: string;
+}
+
+export interface GlobalInstructions {
+  configured: boolean;
+  instructions: string | null;
+  version: number;
+  updated_at: string | null;
+}
+
+export interface SetGlobalInstructionsResult extends GlobalInstructions {
+  changed: boolean;
+}
+
 export function rowToChannel(row: ChannelRow): Channel {
   let tags: string[] = [];
   try {

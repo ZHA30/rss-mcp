@@ -38,12 +38,14 @@ it('provisions tables and indexes on the first authenticated database-backed req
     'idx_revisions_channel_ver',
     'items',
     'revisions',
+    'settings',
   ]);
 });
 
 it('losslessly migrates a legacy database with is_private while preserving channels, items, and revisions', async () => {
   // Reset tables and schema cache to simulate upgrading an existing legacy D1 database
   await env.DB.batch([
+    env.DB.prepare('DROP TABLE IF EXISTS settings'),
     env.DB.prepare('DROP TABLE IF EXISTS revisions'),
     env.DB.prepare('DROP TABLE IF EXISTS items'),
     env.DB.prepare('DROP TABLE IF EXISTS channels'),
@@ -145,6 +147,12 @@ it('losslessly migrates a legacy database with is_private while preserving chann
   const colNames = cols.map((c) => c.name);
   expect(colNames).not.toContain('is_private');
   expect(colNames).toContain('archived_at');
+
+  // Verify settings table was also created during legacy migration
+  const settingsTable = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+  ).first<{ name: string }>();
+  expect(settingsTable?.name).toBe('settings');
 
   // Verify channels, items, and revisions survived intact
   const activeCh = await getChannel(env.DB, 'legacy-active');

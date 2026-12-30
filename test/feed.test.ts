@@ -608,7 +608,7 @@ describe('cache helpers', () => {
     ).toBe(false);
   });
 
-  it('builds private feed headers with standard XML and JSON Feed Content-Types', () => {
+  it('builds authenticated feed headers with standard XML and JSON Feed Content-Types', () => {
     const xmlChannel = makeChannel();
     const xmlHeaders = buildFeedHeaders(xmlChannel, 'xml');
     expect(xmlHeaders.get('Content-Type')).toBe('application/xml; charset=utf-8');

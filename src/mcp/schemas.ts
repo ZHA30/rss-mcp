@@ -9,14 +9,22 @@ export const listChannelsShape = {
   status: channelStatusFilterSchema
     .optional()
     .describe("Filter by channel status ('active', 'paused', 'archived', or 'all'). Defaults to non-archived channels."),
-  tag: z.string().min(1).optional().describe('Filter channels that contain this exact tag.'),
+  tag: z.string().trim().min(1).optional().describe('Filter channels that contain this exact tag.'),
 };
 export const listChannelsSchema = z.object(listChannelsShape);
 export type ListChannelsInput = z.infer<typeof listChannelsSchema>;
 
 // 2) get_channel
 export const getChannelShape = {
-  channel: z.string().min(1).describe('Channel slug identifier.'),
+  channel: z.string().trim().min(1).describe('Channel slug identifier.'),
+  known_global_version: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      'Previously loaded global instructions version (from list_channels, get_global_instructions, or a prior get_channel) to skip repeating unchanged global instructions.',
+    ),
   revisions_limit: z
     .number()
     .int()
@@ -38,6 +46,7 @@ export type GetChannelInput = z.infer<typeof getChannelSchema>;
 export const upsertChannelShape = {
   channel: z
     .string()
+    .trim()
     .min(2)
     .max(64)
     .describe('Channel slug (2-64 chars, lowercase alphanumeric and hyphens, no leading/trailing hyphen).'),
@@ -93,7 +102,7 @@ export const upsertChannelShape = {
     .nullable()
     .optional()
     .describe(
-      'Optional per-channel editorial guide (like a channel-level AGENTS.md, 1-4000 chars) defining tone, structure, or curation rules for publishing; pass null to clear.',
+      'Optional per-channel editorial guide (like a channel-level AGENTS.md, 1-4000 chars) defining tone, structure, or curation rules for publishing; overrides global instructions where they conflict; pass null to clear.',
     ),
   language: z
     .string()
@@ -108,7 +117,7 @@ export type UpsertChannelInput = z.infer<typeof upsertChannelSchema>;
 
 // 4) set_channel_status
 export const setChannelStatusShape = {
-  channel: z.string().min(1).describe('Channel slug identifier.'),
+  channel: z.string().trim().min(1).describe('Channel slug identifier.'),
   status: channelStatusSchema.describe("Target channel status: 'active', 'paused', or 'archived'."),
 };
 export const setChannelStatusSchema = z.object(setChannelStatusShape);
@@ -116,25 +125,29 @@ export type SetChannelStatusInput = z.infer<typeof setChannelStatusSchema>;
 
 // 5) list_items
 export const listItemsShape = {
-  channel: z.string().min(1).describe('Channel slug identifier.'),
+  channel: z.string().trim().min(1).describe('Channel slug identifier.'),
   limit: z
     .number()
     .int()
     .min(1)
     .max(50)
-    .default(10)
     .optional()
     .describe('Maximum number of items to return (1..50, default 10).'),
   offset: z
     .number()
     .int()
     .min(0)
-    .default(0)
     .optional()
     .describe('Number of items to skip for pagination (>= 0, default 0).'),
-  guids: z.array(z.string().min(1)).max(50).optional().describe('Optional list of specific item GUIDs to fetch.'),
+  guids: z
+    .array(z.string().trim().min(1))
+    .min(1)
+    .max(50)
+    .optional()
+    .describe('Optional list of specific item GUIDs to fetch.'),
   query: z
     .string()
+    .trim()
     .max(200)
     .optional()
     .describe('Optional case-insensitive keyword filter matching item title or summary (max 200 chars).'),
@@ -146,7 +159,6 @@ export const listItemsShape = {
     .describe('Optional ISO 8601 timestamp lower bound (returns items with published_at >= since).'),
   include_content: z
     .boolean()
-    .default(false)
     .optional()
     .describe(
       'Whether to include item body content (default false; when true, returns content_md for Markdown items or content_html for HTML items).',
@@ -208,7 +220,12 @@ export const publishItemSchema = z
       .max(256)
       .optional()
       .describe('Optional stable unique identifier for idempotent upserts.'),
-    pub_date: z.string().min(1).optional().describe('Optional ISO 8601 or RFC 2822 publication timestamp.'),
+    published_at: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe('Optional ISO 8601 or RFC 2822 publication timestamp.'),
     author: z
       .string()
       .trim()
@@ -216,7 +233,12 @@ export const publishItemSchema = z
       .max(120)
       .optional()
       .describe('Optional author name or email (emails render as RSS <author>, plain names as <dc:creator>).'),
-    summary: z.string().max(1000).optional().describe('Optional short plain-text summary.'),
+    summary: z
+      .string()
+      .trim()
+      .max(1000)
+      .optional()
+      .describe('Optional short plain-text summary (empty strings are treated as omitted and auto-extracted).'),
     categories: z
       .array(z.string().trim().min(1).max(64))
       .max(20)
@@ -246,7 +268,7 @@ export const publishItemSchema = z
 export type PublishItemInput = z.infer<typeof publishItemSchema>;
 
 export const publishItemsShape = {
-  channel: z.string().min(1).describe('Target channel slug identifier (must be active).'),
+  channel: z.string().trim().min(1).describe('Target channel slug identifier (must be active).'),
   items: z
     .array(publishItemSchema)
     .min(1)
@@ -256,32 +278,21 @@ export const publishItemsShape = {
 export const publishItemsSchema = z.object(publishItemsShape);
 export type PublishItemsInput = z.infer<typeof publishItemsSchema>;
 
-// 7) delete_item
-export const deleteItemShape = {
-  channel: z.string().min(1).describe('Channel slug identifier (must be active).'),
-  guid: z
-    .string()
-    .trim()
-    .min(1)
-    .optional()
-    .describe('Single GUID of the item to delete (provide guid or guids).'),
+// 7) delete_items
+export const deleteItemsShape = {
+  channel: z.string().trim().min(1).describe('Channel slug identifier (must be active).'),
   guids: z
     .array(z.string().trim().min(1))
     .min(1)
     .max(20)
-    .optional()
-    .describe('Batch of 1..20 item GUIDs to delete atomically (provide guid or guids).'),
+    .describe('Batch of 1..20 item GUIDs to delete atomically.'),
 };
-export const deleteItemSchema = z
-  .object(deleteItemShape)
-  .refine((val) => val.guid !== undefined || (val.guids !== undefined && val.guids.length > 0), {
-    message: 'Provide at least one of guid or guids.',
-  });
-export type DeleteItemInput = z.infer<typeof deleteItemSchema>;
+export const deleteItemsSchema = z.object(deleteItemsShape);
+export type DeleteItemsInput = z.infer<typeof deleteItemsSchema>;
 
 // 8) rollback_channel
 export const rollbackChannelShape = {
-  channel: z.string().min(1).describe('Channel slug identifier (must be active or paused).'),
+  channel: z.string().trim().min(1).describe('Channel slug identifier (must be active or paused).'),
   target_version: z
     .union([z.number().int().min(1), z.string().trim().min(1)])
     .optional()
@@ -297,6 +308,26 @@ export const rollbackChannelShape = {
 };
 export const rollbackChannelSchema = z.object(rollbackChannelShape);
 export type RollbackChannelInput = z.infer<typeof rollbackChannelSchema>;
+
+// 9) get_global_instructions
+export const getGlobalInstructionsShape = {};
+export const getGlobalInstructionsSchema = z.object(getGlobalInstructionsShape);
+export type GetGlobalInstructionsInput = z.infer<typeof getGlobalInstructionsSchema>;
+
+// 10) set_global_instructions
+export const setGlobalInstructionsShape = {
+  instructions: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8000)
+    .nullable()
+    .describe(
+      'Global editorial instructions in Markdown (1-8000 chars) applied across all channels, or null to clear. Channel-level instructions override global instructions where they conflict.',
+    ),
+};
+export const setGlobalInstructionsSchema = z.object(setGlobalInstructionsShape);
+export type SetGlobalInstructionsInput = z.infer<typeof setGlobalInstructionsSchema>;
 
 /**
  * Wrap a successful MCP tool payload as JSON text CallToolResult.

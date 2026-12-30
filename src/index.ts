@@ -177,6 +177,9 @@ export default {
     _ctx: ExecutionContext,
   ): Promise<void> {
     await ensureSchema(env.DB);
-    await purgeExpiredArchivedChannels(env.DB);
+    const purged = await purgeExpiredArchivedChannels(env.DB);
+    if (purged.length > 0) {
+      console.log(`Purged ${purged.length} expired archived channel(s): ${purged.join(', ')}`);
+    }
   },
 };

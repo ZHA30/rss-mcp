@@ -77,3 +77,11 @@ CREATE INDEX IF NOT EXISTS idx_revisions_channel_ver
 
 CREATE INDEX IF NOT EXISTS idx_revisions_channel_tag
   ON revisions(channel_slug, version_tag);
+
+-- 4. Settings table (key-value store for global config such as L1 instructions)
+CREATE TABLE IF NOT EXISTS settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT,
+  version    INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at TEXT NOT NULL
+);

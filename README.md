@@ -38,7 +38,7 @@ pnpm exec wrangler secret put FEED_TOKEN
 
 ## 核心功能
 
-- **通过 MCP 发布**：管理频道和频道级发布指令，批量发布 Markdown 或 HTML 条目，并支持图片与音视频附件。
+- **通过 MCP 发布**：管理频道以及全局与频道两级发布指令，批量发布 Markdown 或 HTML 条目，并支持图片与音视频附件。
 - **订阅与导出**：通过 `/feed/<slug>.xml` 提供 RSS 2.0，通过 `/feed/<slug>.json` 提供 JSON Feed 1.1，并支持从 `/opml.xml` 导出频道列表。
 - **令牌鉴权订阅**：所有订阅源与 OPML 导出均需使用独立于 MCP 的 `FEED_TOKEN` 访问，防止未授权抓取与索引。
 - **版本回滚与自动清理**：每个频道保留最近 30 条可逆变更记录，归档频道在 7 天缓冲期后由定时任务自动彻底删除。
@@ -49,7 +49,7 @@ pnpm exec wrangler secret put FEED_TOKEN
 | --- | --- | --- |
 | `MCP_TOKEN` | 未设置（必填） | `/mcp` 的 Bearer 访问密钥，未设置时拒绝访问。 |
 | `FEED_TOKEN` | 未设置（必填） | 所有订阅源与 OPML 导出的共享密钥，可通过 `?token=` 或 Bearer 请求头提供。 |
-| `DB` | `rss-mcp-db` | 频道、条目和变更记录使用的 D1 数据库绑定。 |
+| `DB` | `rss-mcp-db` | 频道、条目、变更记录和全局指令使用的 D1 数据库绑定。 |
 | `TIMEZONE` | `UTC` | 生成频道版本日期标签所用的 IANA 时区。 |
 
 ## 相关文档
