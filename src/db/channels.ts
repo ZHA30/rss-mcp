@@ -786,6 +786,12 @@ export async function setChannelStatus(
     };
 
     const nextArchivedAt = status === 'archived' ? now : null;
+    const nextPreviousStatus: 'active' | 'paused' | null =
+      status === 'archived'
+        ? existing.status === 'active' || existing.status === 'paused'
+          ? existing.status
+          : existing.previous_status ?? 'paused'
+        : null;
 
     let results: D1Result[];
     try {
@@ -793,10 +799,18 @@ export async function setChannelStatus(
         db
           .prepare(
             `UPDATE channels
-             SET status = ?, archived_at = ?, version = version + 1, version_tag = ?, updated_at = ?
+             SET status = ?, previous_status = ?, archived_at = ?, version = version + 1, version_tag = ?, updated_at = ?
              WHERE slug = ? AND version = ?`,
           )
-          .bind(status, nextArchivedAt, newVersionTag, now, existing.slug, existing.version),
+          .bind(
+            status,
+            nextPreviousStatus,
+            nextArchivedAt,
+            newVersionTag,
+            now,
+            existing.slug,
+            existing.version,
+          ),
         db
           .prepare(
             `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
@@ -835,6 +849,7 @@ export async function setChannelStatus(
     const updatedChannel: Channel = {
       ...existing,
       status,
+      previous_status: nextPreviousStatus,
       archived_at: nextArchivedAt,
       version: newVersion,
       version_tag: newVersionTag,
@@ -843,6 +858,22 @@ export async function setChannelStatus(
 
     return { channel: updatedChannel, version: newVersion, version_tag: newVersionTag };
   });
+}
+
+export async function unarchiveChannel(
+  db: D1Database,
+  slug: string,
+  timeZone?: string,
+): Promise<SetChannelStatusResult> {
+  const existing = await requireChannel(db, slug);
+  if (existing.status !== 'archived') {
+    return { channel: existing, version: existing.version, version_tag: existing.version_tag };
+  }
+  const target: ChannelStatus =
+    existing.previous_status === 'active' || existing.previous_status === 'paused'
+      ? existing.previous_status
+      : 'paused';
+  return setChannelStatus(db, slug, target, timeZone);
 }
 
 export async function purgeExpiredArchivedChannels(

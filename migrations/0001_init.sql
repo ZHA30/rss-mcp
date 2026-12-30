@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS channels (
                     CHECK (max_items >= 1 AND max_items <= 500),
   status            TEXT NOT NULL DEFAULT 'active'
                     CHECK (status IN ('active', 'paused', 'archived')),
+  previous_status   TEXT
+                    CHECK (previous_status IS NULL OR previous_status IN ('active', 'paused')),
   archived_at       TEXT,
   version           INTEGER NOT NULL DEFAULT 1,
   version_tag       TEXT NOT NULL DEFAULT '',
@@ -78,10 +80,51 @@ CREATE INDEX IF NOT EXISTS idx_revisions_channel_ver
 CREATE INDEX IF NOT EXISTS idx_revisions_channel_tag
   ON revisions(channel_slug, version_tag);
 
--- 4. Settings table (key-value store for global config such as L1 instructions)
+-- 4. Settings table (key-value store for global config such as L1 instructions & auth keys)
 CREATE TABLE IF NOT EXISTS settings (
   key        TEXT PRIMARY KEY,
   value      TEXT,
   version    INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_at TEXT NOT NULL
 );
+
+-- 5. OAuth 2.1 Dynamic Clients (RFC 7591)
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id          TEXT PRIMARY KEY,
+  client_name        TEXT NOT NULL,
+  redirect_uris_json TEXT NOT NULL,
+  created_at         TEXT NOT NULL
+);
+
+-- 6. OAuth 2.1 Authorization Codes (one-time, PKCE S256)
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash             TEXT PRIMARY KEY,
+  client_id             TEXT NOT NULL,
+  redirect_uri          TEXT NOT NULL,
+  scope                 TEXT NOT NULL,
+  code_challenge        TEXT NOT NULL,
+  code_challenge_method TEXT NOT NULL,
+  expires_at            TEXT NOT NULL,
+  created_at            TEXT NOT NULL,
+  FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires ON oauth_codes(expires_at);
+
+-- 7. OAuth 2.1 Active Grants / Tokens (SHA-256 hashed)
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  id                 TEXT PRIMARY KEY,
+  client_id          TEXT NOT NULL,
+  client_name        TEXT NOT NULL,
+  redirect_host      TEXT NOT NULL,
+  scope              TEXT NOT NULL,
+  access_token_hash  TEXT NOT NULL UNIQUE,
+  refresh_token_hash TEXT NOT NULL UNIQUE,
+  access_expires_at  TEXT NOT NULL,
+  refresh_expires_at TEXT NOT NULL,
+  authorized_at      TEXT NOT NULL,
+  last_used_at       TEXT NOT NULL,
+  FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_refresh_exp ON oauth_tokens(refresh_expires_at);

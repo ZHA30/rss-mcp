@@ -11,6 +11,10 @@
     "crons": ["0 3 * * *"]
   },
   "rules": [{ "type": "Text", "globs": ["**/0001_init.sql"], "fallthrough": true }],
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS"
+  },
   "d1_databases": [
     {
       "binding": "DB",

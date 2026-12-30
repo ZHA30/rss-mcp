@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:test';
 import { Hono } from 'hono';
 import type { Env } from '../src/env';
+import { ensureSchema } from '../src/db/schema';
+import {
+  AUTH_FEED_TOKEN_KEY,
+  AUTH_MCP_TOKEN_ENABLED_KEY,
+  AUTH_MCP_TOKEN_KEY,
+} from '../src/auth/security';
 import {
   bearerAuthMiddleware,
   timingSafeEqualStrings,
@@ -126,59 +133,73 @@ describe('bearerAuthMiddleware', () => {
   app.use('/mcp/*', bearerAuthMiddleware);
   app.all('/mcp', bearerAuthMiddleware, (c) => c.json({ ok: true }));
 
-  const mockEnv = {
-    DB: {} as D1Database,
-    MCP_TOKEN: 'mcp-secret-token',
-    FEED_TOKEN: 'feed-secret-token',
-  } satisfies Env;
+  beforeEach(async () => {
+    await ensureSchema(env.DB);
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM oauth_tokens'),
+      env.DB.prepare('DELETE FROM settings'),
+      env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+        AUTH_MCP_TOKEN_KEY,
+        'mcp-secret-token',
+        now,
+      ),
+      env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+        AUTH_MCP_TOKEN_ENABLED_KEY,
+        'true',
+        now,
+      ),
+      env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+        AUTH_FEED_TOKEN_KEY,
+        'feed-secret-token',
+        now,
+      ),
+    ]);
+  });
 
-  it('allows requests with valid MCP_TOKEN Bearer token (including trailing newline in secret)', async () => {
+  it('allows requests with valid enabled MCP Bearer token', async () => {
     const res = await app.request(
       '/mcp',
       { headers: { Authorization: 'Bearer mcp-secret-token' } },
-      mockEnv,
+      env,
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
-
-    const resTrimmed = await app.request(
-      '/mcp',
-      { headers: { Authorization: 'Bearer mcp-secret-token' } },
-      { ...mockEnv, MCP_TOKEN: 'mcp-secret-token\n' },
-    );
-    expect(resTrimmed.status).toBe(200);
-    expect(await resTrimmed.json()).toEqual({ ok: true });
   });
 
   it('rejects FEED_TOKEN on MCP endpoints', async () => {
     const res = await app.request(
       '/mcp',
       { headers: { Authorization: 'Bearer feed-secret-token' } },
-      mockEnv,
+      env,
     );
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: 'Unauthorized' });
   });
 
-  it('returns 401 JSON { error: "Unauthorized" } on missing, invalid, or empty secret', async () => {
-    const resMissing = await app.request('/mcp', {}, mockEnv);
+  it('returns 401 JSON { error: "Unauthorized" } on missing, invalid, or disabled MCP token', async () => {
+    const resMissing = await app.request('/mcp', {}, env);
     expect(resMissing.status).toBe(401);
     expect(await resMissing.json()).toEqual({ error: 'Unauthorized' });
 
     const resInvalid = await app.request(
       '/mcp',
       { headers: { Authorization: 'Bearer invalid-key' } },
-      mockEnv,
+      env,
     );
     expect(resInvalid.status).toBe(401);
     expect(await resInvalid.json()).toEqual({ error: 'Unauthorized' });
 
-    const resEmptySecret = await app.request(
+    await env.DB.prepare('UPDATE settings SET value = ? WHERE key = ?')
+      .bind('false', AUTH_MCP_TOKEN_ENABLED_KEY)
+      .run();
+
+    const resDisabled = await app.request(
       '/mcp',
       { headers: { Authorization: 'Bearer mcp-secret-token' } },
-      { ...mockEnv, MCP_TOKEN: '' },
+      env,
     );
-    expect(resEmptySecret.status).toBe(401);
-    expect(await resEmptySecret.json()).toEqual({ error: 'Unauthorized' });
+    expect(resDisabled.status).toBe(401);
+    expect(await resDisabled.json()).toEqual({ error: 'Unauthorized' });
   });
 });

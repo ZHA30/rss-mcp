@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .bot { stroke: #1a1c1e; }
+    .rss { stroke: #1a73e8; }
+    .dot { fill: #1a73e8; }
+    @media (prefers-color-scheme: dark) {
+      .bot { stroke: #e3e2e6; }
+      .rss { stroke: #a8c7fa; }
+      .dot { fill: #a8c7fa; }
+    }
+  </style>
+  <g class="bot" transform="translate(3 4) scale(1.68)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 8V4H8" />
+    <rect width="16" height="12" x="4" y="8" rx="2" />
+    <path d="M2 14h2" />
+    <path d="M20 14h2" />
+    <path d="M15 13v2" />
+    <path d="M9 13v2" />
+  </g>
+  <g class="rss" transform="translate(26 26) scale(1.52)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 11a9 9 0 0 1 9 9" />
+    <path d="M4 4a16 16 0 0 1 16 16" />
+    <circle class="dot" cx="5" cy="19" r="1.4" />
+  </g>
+</svg>

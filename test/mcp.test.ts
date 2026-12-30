@@ -1,9 +1,14 @@
 import './apply-migrations';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env, SELF } from 'cloudflare:test';
+import {
+  AUTH_FEED_TOKEN_KEY,
+  AUTH_MCP_TOKEN_ENABLED_KEY,
+  AUTH_MCP_TOKEN_KEY,
+} from '../src/auth/security';
 
-const MCP_TOKEN = env.MCP_TOKEN;
-const FEED_TOKEN = env.FEED_TOKEN!;
+const MCP_TOKEN = 'test-mcp-token';
+const FEED_TOKEN = 'test-feed-token';
 const ORIGIN = 'https://rss.example.test';
 
 interface JsonRpcResponse<T = unknown> {
@@ -70,11 +75,27 @@ async function callTool<T = Record<string, unknown>>(
 }
 
 beforeEach(async () => {
+  const now = new Date().toISOString();
   await env.DB.batch([
     env.DB.prepare('DELETE FROM revisions'),
     env.DB.prepare('DELETE FROM items'),
     env.DB.prepare('DELETE FROM channels'),
     env.DB.prepare('DELETE FROM settings'),
+    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+      AUTH_MCP_TOKEN_KEY,
+      MCP_TOKEN,
+      now,
+    ),
+    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+      AUTH_MCP_TOKEN_ENABLED_KEY,
+      'true',
+      now,
+    ),
+    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+      AUTH_FEED_TOKEN_KEY,
+      FEED_TOKEN,
+      now,
+    ),
   ]);
 });
 

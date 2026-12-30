@@ -1,0 +1,283 @@
+/* Material Design 3 Semantic Token System (Light & Dark)
+ * Expressive editorial palette seeded from warm amber-terracotta (#C65200 / #FB923C)
+ * with opaque MD3 tonal surfaces, unified atomic/shorthand typescale, and clean Outlined cards.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Font Families (Latin/digits in Plus Jakarta Sans, CJK fallback to Noto Sans SC) */
+  --md-ref-typeface-brand: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --md-ref-typeface-plain: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --md-ref-typeface-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --md-icon-font: 'Material Symbols Outlined';
+
+  /* MD3 Atomic Typescale Tokens (consumed by @material/web) */
+  --md-sys-typescale-headline-small-font: var(--md-ref-typeface-brand);
+  --md-sys-typescale-headline-small-size: 24px;
+  --md-sys-typescale-headline-small-line-height: 32px;
+  --md-sys-typescale-headline-small-weight: 600;
+
+  --md-sys-typescale-title-large-font: var(--md-ref-typeface-brand);
+  --md-sys-typescale-title-large-size: 22px;
+  --md-sys-typescale-title-large-line-height: 28px;
+  --md-sys-typescale-title-large-weight: 600;
+
+  --md-sys-typescale-title-medium-font: var(--md-ref-typeface-brand);
+  --md-sys-typescale-title-medium-size: 16px;
+  --md-sys-typescale-title-medium-line-height: 24px;
+  --md-sys-typescale-title-medium-weight: 600;
+
+  --md-sys-typescale-title-small-font: var(--md-ref-typeface-brand);
+  --md-sys-typescale-title-small-size: 14px;
+  --md-sys-typescale-title-small-line-height: 20px;
+  --md-sys-typescale-title-small-weight: 600;
+
+  --md-sys-typescale-body-large-font: var(--md-ref-typeface-plain);
+  --md-sys-typescale-body-large-size: 16px;
+  --md-sys-typescale-body-large-line-height: 24px;
+  --md-sys-typescale-body-large-weight: 400;
+
+  --md-sys-typescale-body-medium-font: var(--md-ref-typeface-plain);
+  --md-sys-typescale-body-medium-size: 14px;
+  --md-sys-typescale-body-medium-line-height: 20px;
+  --md-sys-typescale-body-medium-weight: 400;
+
+  --md-sys-typescale-body-small-font: var(--md-ref-typeface-plain);
+  --md-sys-typescale-body-small-size: 12px;
+  --md-sys-typescale-body-small-line-height: 16px;
+  --md-sys-typescale-body-small-weight: 400;
+
+  --md-sys-typescale-label-large-font: var(--md-ref-typeface-plain);
+  --md-sys-typescale-label-large-size: 14px;
+  --md-sys-typescale-label-large-line-height: 20px;
+  --md-sys-typescale-label-large-weight: 500;
+
+  --md-sys-typescale-label-medium-font: var(--md-ref-typeface-plain);
+  --md-sys-typescale-label-medium-size: 12px;
+  --md-sys-typescale-label-medium-line-height: 16px;
+  --md-sys-typescale-label-medium-weight: 500;
+
+  --md-sys-typescale-label-small-font: var(--md-ref-typeface-plain);
+  --md-sys-typescale-label-small-size: 11px;
+  --md-sys-typescale-label-small-line-height: 16px;
+  --md-sys-typescale-label-small-weight: 500;
+
+  /* MD3 Shorthand Typescale Utilities (derived from atomic tokens) */
+  --md-sys-typescale-headline-small: var(--md-sys-typescale-headline-small-weight)
+    var(--md-sys-typescale-headline-small-size) / var(--md-sys-typescale-headline-small-line-height)
+    var(--md-sys-typescale-headline-small-font);
+  --md-sys-typescale-title-large: var(--md-sys-typescale-title-large-weight)
+    var(--md-sys-typescale-title-large-size) / var(--md-sys-typescale-title-large-line-height)
+    var(--md-sys-typescale-title-large-font);
+  --md-sys-typescale-title-medium: var(--md-sys-typescale-title-medium-weight)
+    var(--md-sys-typescale-title-medium-size) / var(--md-sys-typescale-title-medium-line-height)
+    var(--md-sys-typescale-title-medium-font);
+  --md-sys-typescale-title-small: var(--md-sys-typescale-title-small-weight)
+    var(--md-sys-typescale-title-small-size) / var(--md-sys-typescale-title-small-line-height)
+    var(--md-sys-typescale-title-small-font);
+  --md-sys-typescale-body-large: var(--md-sys-typescale-body-large-weight)
+    var(--md-sys-typescale-body-large-size) / var(--md-sys-typescale-body-large-line-height)
+    var(--md-sys-typescale-body-large-font);
+  --md-sys-typescale-body-medium: var(--md-sys-typescale-body-medium-weight)
+    var(--md-sys-typescale-body-medium-size) / var(--md-sys-typescale-body-medium-line-height)
+    var(--md-sys-typescale-body-medium-font);
+  --md-sys-typescale-body-small: var(--md-sys-typescale-body-small-weight)
+    var(--md-sys-typescale-body-small-size) / var(--md-sys-typescale-body-small-line-height)
+    var(--md-sys-typescale-body-small-font);
+  --md-sys-typescale-label-large: var(--md-sys-typescale-label-large-weight)
+    var(--md-sys-typescale-label-large-size) / var(--md-sys-typescale-label-large-line-height)
+    var(--md-sys-typescale-label-large-font);
+  --md-sys-typescale-label-medium: var(--md-sys-typescale-label-medium-weight)
+    var(--md-sys-typescale-label-medium-size) / var(--md-sys-typescale-label-medium-line-height)
+    var(--md-sys-typescale-label-medium-font);
+  --md-sys-typescale-label-small: var(--md-sys-typescale-label-small-weight)
+    var(--md-sys-typescale-label-small-size) / var(--md-sys-typescale-label-small-line-height)
+    var(--md-sys-typescale-label-small-font);
+
+  /* MD3 Shape Scale */
+  --md-sys-shape-corner-none: 0px;
+  --md-sys-shape-corner-extra-small: 4px;
+  --md-sys-shape-corner-small: 8px;
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-extra-large: 28px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* Light Color Scheme — Official @material/web Built-in MD3 Baseline (v0_192) */
+  --md-sys-color-primary: #6750a4;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #eaddff;
+  --md-sys-color-on-primary-container: #21005d;
+
+  --md-sys-color-secondary: #625b71;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #e8def8;
+  --md-sys-color-on-secondary-container: #1d192b;
+
+  --md-sys-color-tertiary: #7d5260;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #ffd8e4;
+  --md-sys-color-on-tertiary-container: #31111d;
+
+  --md-sys-color-error: #b3261e;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #f9dedc;
+  --md-sys-color-on-error-container: #410e0b;
+
+  --md-sys-color-background: #fef7ff;
+  --md-sys-color-on-background: #1d1b20;
+  --md-sys-color-surface: #fef7ff;
+  --md-sys-color-on-surface: #1d1b20;
+  --md-sys-color-surface-variant: #e7e0ec;
+  --md-sys-color-on-surface-variant: #49454f;
+
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f7f2fa;
+  --md-sys-color-surface-container: #f3edf7;
+  --md-sys-color-surface-container-high: #ece6f0;
+  --md-sys-color-surface-container-highest: #e6e0e9;
+
+  --md-sys-color-outline: #79747e;
+  --md-sys-color-outline-variant: #cac4d0;
+  --md-sys-color-inverse-surface: #322f35;
+  --md-sys-color-inverse-on-surface: #f5eff7;
+  --md-sys-color-inverse-primary: #d0bcff;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-shadow: #000000;
+
+  /* Semantic Outlined Card Surface */
+  --app-card-surface: var(--md-sys-color-surface-container-lowest);
+
+  /* Neutral MD3 Level-3 Shadow for Snackbar & Popovers */
+  --app-elevation-snackbar:
+    0 3px 5px -1px rgba(0, 0, 0, 0.14),
+    0 6px 10px 0 rgba(0, 0, 0, 0.1),
+    0 1px 18px 0 rgba(0, 0, 0, 0.08);
+
+  /* Brand Badge Split Tokens */
+  --app-badge-rss-bg: var(--md-sys-color-primary);
+  --app-badge-rss-accent: #7f67be;
+  --app-badge-rss-fg: var(--md-sys-color-on-primary);
+  --app-badge-mcp-bg: var(--md-sys-color-inverse-surface);
+  --app-badge-mcp-fg: var(--md-sys-color-inverse-on-surface);
+  --app-badge-dot: #d0bcff;
+
+  /* Status Semantic Tokens */
+  --app-status-active-bg: var(--md-sys-color-secondary-container);
+  --app-status-active-fg: var(--md-sys-color-on-secondary-container);
+  --app-status-active-dot: var(--md-sys-color-primary);
+  --app-status-paused-bg: var(--md-sys-color-tertiary-container);
+  --app-status-paused-fg: var(--md-sys-color-on-tertiary-container);
+  --app-status-paused-dot: var(--md-sys-color-tertiary);
+  --app-status-archived-bg: var(--md-sys-color-surface-container-high);
+  --app-status-archived-fg: var(--md-sys-color-on-surface-variant);
+  --app-status-archived-dot: var(--md-sys-color-outline);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Dark Color Scheme — Official @material/web Built-in MD3 Baseline (v0_192) */
+  --md-sys-color-primary: #d0bcff;
+  --md-sys-color-on-primary: #381e72;
+  --md-sys-color-primary-container: #4f378b;
+  --md-sys-color-on-primary-container: #eaddff;
+
+  --md-sys-color-secondary: #ccc2dc;
+  --md-sys-color-on-secondary: #332d41;
+  --md-sys-color-secondary-container: #4a4458;
+  --md-sys-color-on-secondary-container: #e8def8;
+
+  --md-sys-color-tertiary: #efb8c8;
+  --md-sys-color-on-tertiary: #492532;
+  --md-sys-color-tertiary-container: #633b48;
+  --md-sys-color-on-tertiary-container: #ffd8e4;
+
+  --md-sys-color-error: #f2b8b5;
+  --md-sys-color-on-error: #601410;
+  --md-sys-color-error-container: #8c1d18;
+  --md-sys-color-on-error-container: #f9dedc;
+
+  --md-sys-color-background: #141218;
+  --md-sys-color-on-background: #e6e0e9;
+  --md-sys-color-surface: #141218;
+  --md-sys-color-on-surface: #e6e0e9;
+  --md-sys-color-surface-variant: #49454f;
+  --md-sys-color-on-surface-variant: #cac4d0;
+
+  --md-sys-color-surface-container-lowest: #0f0d13;
+  --md-sys-color-surface-container-low: #1d1b20;
+  --md-sys-color-surface-container: #211f26;
+  --md-sys-color-surface-container-high: #2b2930;
+  --md-sys-color-surface-container-highest: #36343b;
+
+  --md-sys-color-outline: #938f99;
+  --md-sys-color-outline-variant: #49454f;
+  --md-sys-color-inverse-surface: #e6e0e9;
+  --md-sys-color-inverse-on-surface: #322f35;
+  --md-sys-color-inverse-primary: #6750a4;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-shadow: #000000;
+
+  /* Semantic Outlined Card Surface (elevated above #141218 background) */
+  --app-card-surface: var(--md-sys-color-surface-container-low);
+
+  /* Neutral MD3 Level-3 Shadow for Snackbar & Popovers */
+  --app-elevation-snackbar:
+    0 3px 5px -1px rgba(0, 0, 0, 0.36),
+    0 6px 10px 0 rgba(0, 0, 0, 0.28),
+    0 1px 18px 0 rgba(0, 0, 0, 0.24);
+
+  /* Brand Badge Split Tokens */
+  --app-badge-rss-bg: var(--md-sys-color-primary);
+  --app-badge-rss-accent: #b69df8;
+  --app-badge-rss-fg: var(--md-sys-color-on-primary);
+  --app-badge-mcp-bg: var(--md-sys-color-surface-container-highest);
+  --app-badge-mcp-fg: var(--md-sys-color-on-surface);
+  --app-badge-dot: var(--md-sys-color-primary);
+
+  /* Status Semantic Tokens */
+  --app-status-active-bg: var(--md-sys-color-secondary-container);
+  --app-status-active-fg: var(--md-sys-color-on-secondary-container);
+  --app-status-active-dot: var(--md-sys-color-primary);
+  --app-status-paused-bg: var(--md-sys-color-tertiary-container);
+  --app-status-paused-fg: var(--md-sys-color-on-tertiary-container);
+  --app-status-paused-dot: var(--md-sys-color-tertiary);
+  --app-status-archived-bg: var(--md-sys-color-surface-container-high);
+  --app-status-archived-fg: var(--md-sys-color-on-surface-variant);
+  --app-status-archived-dot: var(--md-sys-color-outline);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--md-sys-color-background);
+  color: var(--md-sys-color-on-background);
+  font: var(--md-sys-typescale-body-medium);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: var(--md-ref-typeface-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

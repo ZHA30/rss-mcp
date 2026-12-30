@@ -1,5 +1,8 @@
 import { createMiddleware } from 'hono/factory';
 import type { Env } from '../env';
+import { ensureSchema } from '../db/schema';
+import { resolveEffectiveMcpToken } from './security';
+import { verifyOAuthAccessToken } from './oauth';
 
 const encoder = new TextEncoder();
 
@@ -16,6 +19,15 @@ export async function timingSafeEqualStrings(a: string, b: string): Promise<bool
 }
 
 /**
+ * Extract raw Bearer token from an Authorization header.
+ */
+export function extractBearerToken(authHeader: string | undefined): string | null {
+  if (!authHeader) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+  return match?.[1] ?? null;
+}
+
+/**
  * Verify `Authorization: Bearer <token>` against an expected token.
  * Fails closed if expectedToken is missing/empty/whitespace or header is malformed.
  */
@@ -24,17 +36,8 @@ export async function verifyBearerToken(
   expectedToken: string | undefined,
 ): Promise<boolean> {
   const trimmedExpected = expectedToken?.trim();
-  if (!authHeader || !trimmedExpected) {
-    return false;
-  }
-
-  const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
-  if (!match) {
-    return false;
-  }
-
-  const token = match[1];
-  if (!token) {
+  const token = extractBearerToken(authHeader);
+  if (!token || !trimmedExpected) {
     return false;
   }
 
@@ -72,14 +75,40 @@ export async function verifyFeedAccess(
 
 /**
  * Hono middleware enforcing Bearer authentication on MCP endpoints.
+ * Supports both OAuth 2.1 access tokens and (when enabled) static MCP_TOKEN.
+ * Returns RFC 9728 WWW-Authenticate header on 401 so OAuth clients auto-discover metadata.
  */
 export const bearerAuthMiddleware = createMiddleware<{ Bindings: Env }>(async (c, next) => {
   const authHeader = c.req.header('Authorization');
-  const authorized = await verifyBearerToken(authHeader, c.env.MCP_TOKEN);
-  if (!authorized) {
+  const rawToken = extractBearerToken(authHeader);
+  const origin = new URL(c.req.url).origin;
+  const wwwAuth = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
+
+  if (!rawToken) {
     return c.json({ error: 'Unauthorized' }, 401, {
-      'WWW-Authenticate': 'Bearer',
+      'WWW-Authenticate': wwwAuth,
     });
   }
-  await next();
+
+  await ensureSchema(c.env.DB);
+
+  // 1. OAuth 2.1 access token
+  if (rawToken.startsWith('oa_at_')) {
+    const ok = await verifyOAuthAccessToken(c.env.DB, rawToken);
+    if (ok) {
+      await next();
+      return;
+    }
+  }
+
+  // 2. D1-managed MCP Bearer token (when enabled)
+  const { token: staticToken, enabled } = await resolveEffectiveMcpToken(c.env.DB);
+  if (enabled && staticToken && (await timingSafeEqualStrings(rawToken, staticToken))) {
+    await next();
+    return;
+  }
+
+  return c.json({ error: 'Unauthorized' }, 401, {
+    'WWW-Authenticate': wwwAuth,
+  });
 });

@@ -12,8 +12,6 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
-            MCP_TOKEN: 'test-mcp-token',
-            FEED_TOKEN: 'test-feed-token',
           },
         },
       }),

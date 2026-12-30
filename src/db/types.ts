@@ -51,6 +51,7 @@ export interface ChannelRow {
   language: string;
   max_items: number;
   status: ChannelStatus;
+  previous_status?: 'active' | 'paused' | null;
   archived_at: string | null;
   version: number;
   version_tag: string;
@@ -71,6 +72,7 @@ export interface Channel {
   language: string;
   max_items: number;
   status: ChannelStatus;
+  previous_status?: 'active' | 'paused' | null;
   archived_at: string | null;
   version: number;
   version_tag: string;
@@ -215,6 +217,10 @@ export function rowToChannel(row: ChannelRow): Channel {
     language: row.language,
     max_items: row.max_items,
     status: row.status,
+    previous_status:
+      row.previous_status === 'active' || row.previous_status === 'paused'
+        ? row.previous_status
+        : null,
     archived_at: row.archived_at ?? null,
     version: row.version,
     version_tag: row.version_tag,

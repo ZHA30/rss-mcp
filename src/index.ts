@@ -2,6 +2,9 @@ import { Hono } from 'hono';
 import { StreamableHTTPTransport } from '@hono/mcp';
 import type { Env } from './env';
 import { bearerAuthMiddleware, verifyFeedAccess } from './auth/bearer';
+import { purgeExpiredOAuthRecords, registerOAuthRoutes } from './auth/oauth';
+import { resolveEffectiveFeedToken } from './auth/security';
+import { registerAdminRoutes } from './api/admin';
 import { createMcpServer } from './mcp/server';
 import {
   getChannel,
@@ -25,19 +28,11 @@ export const app = new Hono<{ Bindings: Env }>();
 // Health check
 app.get('/health', (c) => c.json({ ok: true }));
 
-app.get('/', (c) => c.html(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>rss-mcp</title>
-  <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48 64x64 128x128 256x256">
-  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" sizes="any">
-</head>
-<body>
-  <h1>rss-mcp</h1>
-  <p><a href="https://github.com/ZHA30/rss-mcp">Documentation</a></p>
-</body>
-</html>`));
+// OAuth 2.1 Discovery, DCR, Authorize & Token endpoints
+registerOAuthRoutes(app);
+
+// Web Admin Console API
+registerAdminRoutes(app);
 
 // Site favicons (GET + HEAD)
 app.on(['GET', 'HEAD'], '/favicon.ico', (c) => {
@@ -69,7 +64,8 @@ app.on(['GET', 'HEAD'], '/favicon.svg', (c) => {
 app.all('/mcp', bearerAuthMiddleware, async (c) => {
   await ensureSchema(c.env.DB);
   const origin = new URL(c.req.url).origin;
-  const server = createMcpServer(c.env, origin);
+  const effectiveFeedToken = await resolveEffectiveFeedToken(c.env.DB);
+  const server = createMcpServer(c.env, origin, effectiveFeedToken);
   const transport = new StreamableHTTPTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -81,12 +77,20 @@ app.all('/mcp', bearerAuthMiddleware, async (c) => {
 
 // Authenticated OPML 2.0 export (GET + HEAD)
 app.on(['GET', 'HEAD'], '/opml.xml', async (c) => {
+  const queryToken = c.req.query('token');
+  const authHeader = c.req.header('Authorization');
+  if (!queryToken?.trim() && !authHeader?.trim()) {
+    return c.text('Not Found', 404);
+  }
+
+  await ensureSchema(c.env.DB);
+  const effectiveFeedToken = await resolveEffectiveFeedToken(c.env.DB);
   const valid = await verifyFeedAccess(
     c.req.raw,
-    c.req.query('token'),
-    c.env.FEED_TOKEN,
+    queryToken,
+    effectiveFeedToken,
   );
-  if (!valid) {
+  if (!valid || !effectiveFeedToken) {
     return c.text('Not Found', 404);
   }
 
@@ -107,10 +111,9 @@ app.on(['GET', 'HEAD'], '/opml.xml', async (c) => {
   const tag = c.req.query('tag')?.trim() || undefined;
   const groupByTag = c.req.query('group_by') === 'tag';
 
-  await ensureSchema(c.env.DB);
   const channels = await listChannelsLite(c.env.DB, { status, tag });
   const origin = new URL(c.req.url).origin;
-  const body = renderOpml(channels, origin, c.env.FEED_TOKEN!.trim(), { groupByTag });
+  const body = renderOpml(channels, origin, effectiveFeedToken, { groupByTag });
   return new Response(body, { status: 200, headers });
 });
 
@@ -122,10 +125,18 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
     return c.text('Not Found', 404);
   }
 
+  const queryToken = c.req.query('token');
+  const authHeader = c.req.header('Authorization');
+  if (!queryToken?.trim() && !authHeader?.trim()) {
+    return c.text('Not Found', 404);
+  }
+
+  await ensureSchema(c.env.DB);
+  const effectiveFeedToken = await resolveEffectiveFeedToken(c.env.DB);
   const valid = await verifyFeedAccess(
     c.req.raw,
-    c.req.query('token'),
-    c.env.FEED_TOKEN,
+    queryToken,
+    effectiveFeedToken,
   );
   if (!valid) {
     return c.text('Not Found', 404);
@@ -134,7 +145,6 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
   const slug = match[1]!;
   const format = match[2] as 'xml' | 'json';
 
-  await ensureSchema(c.env.DB);
   const channel = await getChannel(c.env.DB, slug);
   if (!channel || channel.status === 'archived') {
     return c.text('Not Found', 404);
@@ -169,6 +179,29 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
   return new Response(body, { status: 200, headers });
 });
 
+// Static Web Admin Console assets (Cloudflare Workers Assets binding) with fallback
+app.all('*', async (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  if (c.req.path === '/') {
+    return c.html(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>rss-mcp</title>
+  <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48 64x64 128x128 256x256">
+  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" sizes="any">
+</head>
+<body>
+  <h1>rss-mcp</h1>
+  <p><a href="https://github.com/ZHA30/rss-mcp">Documentation</a></p>
+</body>
+</html>`);
+  }
+  return c.text('Not Found', 404);
+});
+
 export default {
   fetch: app.fetch,
   async scheduled(
@@ -177,7 +210,10 @@ export default {
     _ctx: ExecutionContext,
   ): Promise<void> {
     await ensureSchema(env.DB);
-    const purged = await purgeExpiredArchivedChannels(env.DB);
+    const [purged] = await Promise.all([
+      purgeExpiredArchivedChannels(env.DB),
+      purgeExpiredOAuthRecords(env.DB),
+    ]);
     if (purged.length > 0) {
       console.log(`Purged ${purged.length} expired archived channel(s): ${purged.join(', ')}`);
     }

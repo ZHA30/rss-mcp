@@ -253,6 +253,7 @@ function handleToolError(err: unknown): CallToolResult {
 export function createMcpServer(
   env: Env,
   origin: string,
+  resolvedFeedToken?: string,
 ): McpServer {
   const server = new McpServer(
     {
@@ -263,7 +264,7 @@ export function createMcpServer(
       instructions: SERVER_INSTRUCTIONS,
     },
   );
-  const feedToken = env.FEED_TOKEN?.trim() || undefined;
+  const feedToken = resolvedFeedToken?.trim() || undefined;
   const timeZone = env.TIMEZONE?.trim() || undefined;
 
   // 1) list_channels
