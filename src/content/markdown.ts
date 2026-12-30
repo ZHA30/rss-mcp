@@ -194,6 +194,11 @@ function sanitizeUri(
     return null;
   }
 
+  // Protocol-relative URLs ("//host/path") are ambiguous without a base: reject them.
+  if (!baseUrl && /^[\\/]{2}/.test(compact)) {
+    return null;
+  }
+
   // Relative URL
   if (baseUrl) {
     try {
@@ -526,7 +531,7 @@ export function extractSummary(html: string, maxLength = 240): string {
   const withoutScripts = html.replace(
     /<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,
     ' ',
-  );
+  ).replace(/<(script|style)\b[\s\S]*$/i, ' '); // unclosed trailing <script/<style
   // Strip tags, replacing with space to avoid merging adjacent text blocks.
   const stripped = withoutScripts.replace(/<[^>]+>/g, ' ');
   const decoded = decodeHtmlEntities(stripped);

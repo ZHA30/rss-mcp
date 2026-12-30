@@ -13,7 +13,7 @@ export interface ChannelModel {
   language: string;
   max_items: number;
   status: ChannelStatus;
-  previous_status?: 'active' | 'paused';
+  previous_status?: 'active' | 'paused' | null;
   archived_at: string | null;
   purge_after: string | null;
   version: number;
@@ -34,10 +34,18 @@ export interface GlobalInstructionsModel {
   max_length: number;
 }
 
+export type RevisionAction =
+  | 'create_channel'
+  | 'update_channel'
+  | 'set_status'
+  | 'publish_items'
+  | 'delete_item'
+  | 'rollback';
+
 export interface RevisionItem {
   version: number;
   version_tag: string;
-  action: 'create_channel' | 'update_channel' | 'set_status' | 'publish_items' | 'delete_item' | 'rollback';
+  action: RevisionAction;
   summary: string;
   created_at: string;
   channel_fields?: string[];
@@ -48,6 +56,13 @@ export interface RevisionItem {
   };
 }
 
+export interface ItemEnclosure {
+  url: string;
+  length?: number;
+  type: string;
+  duration?: number;
+}
+
 export interface ItemPreview {
   guid: string;
   title: string;
@@ -56,7 +71,7 @@ export interface ItemPreview {
   author: string | null;
   content_format: 'md' | 'html';
   categories: string[];
-  enclosure: { url: string; type: string; duration?: number } | null;
+  enclosure: ItemEnclosure | null;
   published_at: string;
 }
 

@@ -379,6 +379,13 @@ describe('extractSummary', () => {
     );
   });
 
+  it('strips unclosed <script and <style tags cleanly from trailing HTML', () => {
+    expect(extractSummary('<p>Safe intro</p><script>alert("xss")')).toBe('Safe intro');
+    expect(extractSummary('<p>Visible</p><style type="text/css">body { display: none;')).toBe(
+      'Visible',
+    );
+  });
+
   it('truncates cleanly with ellipsis when exceeding maxLength', () => {
     const html = `<p>${'word '.repeat(80)}</p>`;
     const summary = extractSummary(html, 50);
@@ -413,5 +420,33 @@ describe('escapeCdata', () => {
     expect(escapeCdata('a]]>b]]>c')).toBe(
       'a]]]]><![CDATA[>b]]]]><![CDATA[>c',
     );
+  });
+});
+
+describe('protocol-relative URL sanitization & UTC resolveGuid', () => {
+  it('rejects protocol-relative URLs when baseUrl is omitted, but resolves them when baseUrl is given', async () => {
+    const withoutBase = await sanitizeHtml(
+      '<p><a href="//evil.example/phish">Click</a><img src="//evil.example/pixel.png" alt="x"></p>',
+    );
+    expect(withoutBase).not.toContain('evil.example');
+
+    const withBase = await sanitizeHtml(
+      '<p><a href="//cdn.example.com/post">Click</a></p>',
+      'https://blog.example.com/articles/1',
+    );
+    expect(withBase).toContain('href="https://cdn.example.com/post"');
+  });
+
+  it('normalizes publishedAt to UTC YYYY-MM-DD in resolveGuid', async () => {
+    const offsetDate = await resolveGuid({
+      title: 'Midnight Release',
+      publishedAt: '2026-06-01T23:30:00-05:00', // 2026-06-02T04:30:00Z
+    });
+    const utcDate = await resolveGuid({
+      title: 'Midnight Release',
+      publishedAt: '2026-06-02T04:30:00Z',
+    });
+    expect(offsetDate.guid).toBe(utcDate.guid);
+    expect(offsetDate.isPermalink).toBe(false);
   });
 });

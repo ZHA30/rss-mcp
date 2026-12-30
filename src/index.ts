@@ -23,6 +23,25 @@ import {
   isNotModified,
 } from './feed/cache';
 
+/**
+ * Shared feed-token pre-check for /opml.xml and /feed/:file.
+ * Returns the effective feed token when the request is authorized, otherwise null
+ * (callers respond 404 so feed existence is never disclosed).
+ */
+async function authorizeFeedRequest(
+  env: Env,
+  request: Request,
+  queryToken: string | undefined,
+): Promise<string | null> {
+  if (!queryToken?.trim() && !request.headers.get('Authorization')?.trim()) {
+    return null;
+  }
+  await ensureSchema(env.DB);
+  const effectiveFeedToken = await resolveEffectiveFeedToken(env.DB);
+  const valid = await verifyFeedAccess(request, queryToken, effectiveFeedToken);
+  return valid && effectiveFeedToken ? effectiveFeedToken : null;
+}
+
 export const app = new Hono<{ Bindings: Env }>();
 
 // Health check
@@ -77,20 +96,8 @@ app.all('/mcp', bearerAuthMiddleware, async (c) => {
 
 // Authenticated OPML 2.0 export (GET + HEAD)
 app.on(['GET', 'HEAD'], '/opml.xml', async (c) => {
-  const queryToken = c.req.query('token');
-  const authHeader = c.req.header('Authorization');
-  if (!queryToken?.trim() && !authHeader?.trim()) {
-    return c.text('Not Found', 404);
-  }
-
-  await ensureSchema(c.env.DB);
-  const effectiveFeedToken = await resolveEffectiveFeedToken(c.env.DB);
-  const valid = await verifyFeedAccess(
-    c.req.raw,
-    queryToken,
-    effectiveFeedToken,
-  );
-  if (!valid || !effectiveFeedToken) {
+  const effectiveFeedToken = await authorizeFeedRequest(c.env, c.req.raw, c.req.query('token'));
+  if (!effectiveFeedToken) {
     return c.text('Not Found', 404);
   }
 
@@ -125,20 +132,8 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
     return c.text('Not Found', 404);
   }
 
-  const queryToken = c.req.query('token');
-  const authHeader = c.req.header('Authorization');
-  if (!queryToken?.trim() && !authHeader?.trim()) {
-    return c.text('Not Found', 404);
-  }
-
-  await ensureSchema(c.env.DB);
-  const effectiveFeedToken = await resolveEffectiveFeedToken(c.env.DB);
-  const valid = await verifyFeedAccess(
-    c.req.raw,
-    queryToken,
-    effectiveFeedToken,
-  );
-  if (!valid) {
+  const effectiveFeedToken = await authorizeFeedRequest(c.env, c.req.raw, c.req.query('token'));
+  if (!effectiveFeedToken) {
     return c.text('Not Found', 404);
   }
 
@@ -151,7 +146,7 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
   }
 
   const origin = new URL(c.req.url).origin;
-  const etag = buildEtag(slug, channel.version);
+  const etag = buildEtag(slug, format, channel.version);
 
   // Check conditional request headers BEFORE querying items
   if (isNotModified(c.req.raw, etag, channel.updated_at)) {
@@ -159,6 +154,11 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
       status: 304,
       headers: buildFeedHeaders(channel, format),
     });
+  }
+
+  const headers = buildFeedHeaders(channel, format);
+  if (c.req.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
   }
 
   const items = await listItems(c.env.DB, slug, {
@@ -170,11 +170,6 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
     format === 'xml'
       ? renderRssXml(channel, items, origin)
       : renderJsonFeed(channel, items, origin);
-
-  const headers = buildFeedHeaders(channel, format);
-  if (c.req.method === 'HEAD') {
-    return new Response(null, { status: 200, headers });
-  }
 
   return new Response(body, { status: 200, headers });
 });

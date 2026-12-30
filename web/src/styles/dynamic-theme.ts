@@ -5,21 +5,24 @@ import {
   MaterialDynamicColors,
   SchemeTonalSpot,
 } from '@material/material-color-utilities';
+import type { MessageKey } from '../i18n';
 
 export interface SeedPreset {
+  /** Fallback display name (zh); prefer t(nameKey) for localized UI. */
   name: string;
+  nameKey: MessageKey;
   hex: string;
 }
 
 export const DEFAULT_SEED_COLOR = '#1a73e8';
 
 export const SEED_PRESETS: SeedPreset[] = [
-  { name: '钴蓝', hex: '#1a73e8' },
-  { name: '青碧', hex: '#006a6a' },
-  { name: '森绿', hex: '#2e7d32' },
-  { name: '琥珀', hex: '#c65200' },
-  { name: '赤陶', hex: '#b5382a' },
-  { name: '石板', hex: '#475569' },
+  { name: '钴蓝', nameKey: 'theme.presetCobalt', hex: '#1a73e8' },
+  { name: '青碧', nameKey: 'theme.presetTeal', hex: '#006a6a' },
+  { name: '森绿', nameKey: 'theme.presetForest', hex: '#2e7d32' },
+  { name: '琥珀', nameKey: 'theme.presetAmber', hex: '#c65200' },
+  { name: '赤陶', nameKey: 'theme.presetCoral', hex: '#b5382a' },
+  { name: '石板', nameKey: 'theme.presetSlate', hex: '#475569' },
 ];
 
 const COLOR_ROLES = [

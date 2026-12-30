@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
-export const channelStatusSchema = z.enum(['active', 'paused', 'archived']);
-export const channelStatusFilterSchema = z.enum(['active', 'paused', 'archived', 'all']);
+const channelStatusSchema = z.enum(['active', 'paused', 'archived']);
+const channelStatusFilterSchema = z.enum(['active', 'paused', 'archived', 'all']);
 
 // 1) list_channels
 export const listChannelsShape = {
@@ -11,8 +11,6 @@ export const listChannelsShape = {
     .describe("Filter by channel status ('active', 'paused', 'archived', or 'all'). Defaults to non-archived channels."),
   tag: z.string().trim().min(1).optional().describe('Filter channels that contain this exact tag.'),
 };
-export const listChannelsSchema = z.object(listChannelsShape);
-export type ListChannelsInput = z.infer<typeof listChannelsSchema>;
 
 // 2) get_channel
 export const getChannelShape = {
@@ -47,8 +45,6 @@ export const getChannelShape = {
       'Whether to include full raw before/after revision diffs (default false; compact summaries are returned by default).',
     ),
 };
-export const getChannelSchema = z.object(getChannelShape);
-export type GetChannelInput = z.infer<typeof getChannelSchema>;
 
 // 3) upsert_channel
 export const upsertChannelShape = {
@@ -120,16 +116,12 @@ export const upsertChannelShape = {
     .optional()
     .describe('BCP-47 language tag (non-empty string, 2-32 chars, e.g. "zh-CN", "en-US"). Required when creating a new channel; optional on patch update.'),
 };
-export const upsertChannelSchema = z.object(upsertChannelShape);
-export type UpsertChannelInput = z.infer<typeof upsertChannelSchema>;
 
 // 4) set_channel_status
 export const setChannelStatusShape = {
   channel: z.string().trim().min(1).describe('Channel slug identifier.'),
   status: channelStatusSchema.describe("Target channel status: 'active', 'paused', or 'archived'."),
 };
-export const setChannelStatusSchema = z.object(setChannelStatusShape);
-export type SetChannelStatusInput = z.infer<typeof setChannelStatusSchema>;
 
 // 5) list_items
 export const listItemsShape = {
@@ -174,11 +166,9 @@ export const listItemsShape = {
       'Whether to include item body content (default false; when true, returns content_md for Markdown items or content_html for HTML items).',
     ),
 };
-export const listItemsSchema = z.object(listItemsShape);
-export type ListItemsInput = z.infer<typeof listItemsSchema>;
 
 // 6) publish_items
-export const publishItemEnclosureSchema = z.object({
+const publishItemEnclosureSchema = z.object({
   url: z.url({ protocol: /^https?$/ }).describe('http(s) URL of the media enclosure.'),
   length: z
     .number()
@@ -195,12 +185,12 @@ export const publishItemEnclosureSchema = z.object({
     .describe('Optional duration in seconds for audio/video enclosures'),
 });
 
-export const publishItemSourceSchema = z.object({
+const publishItemSourceSchema = z.object({
   title: z.string().min(1).max(200).describe('Title of the original RSS channel source.'),
   url: z.url({ protocol: /^https?$/ }).describe('http(s) URL of the original RSS feed source.'),
 });
 
-export const publishItemSchema = z
+const publishItemSchema = z
   .object({
     title: z.string().trim().min(1).max(300).describe('Item title.'),
     content_md: z
@@ -275,7 +265,6 @@ export const publishItemSchema = z
       message: 'Provide exactly one of content_md or content_html (not both and not neither).',
     },
   );
-export type PublishItemInput = z.infer<typeof publishItemSchema>;
 
 export const publishItemsShape = {
   channel: z.string().trim().min(1).describe('Target channel slug identifier (must be active).'),
@@ -285,8 +274,6 @@ export const publishItemsShape = {
     .max(20)
     .describe('Batch of 1..20 items to publish or update by GUID (5-10 recommended for long HTML articles).'),
 };
-export const publishItemsSchema = z.object(publishItemsShape);
-export type PublishItemsInput = z.infer<typeof publishItemsSchema>;
 
 // 7) delete_items
 export const deleteItemsShape = {
@@ -297,8 +284,6 @@ export const deleteItemsShape = {
     .max(20)
     .describe('Batch of 1..20 item GUIDs to delete atomically.'),
 };
-export const deleteItemsSchema = z.object(deleteItemsShape);
-export type DeleteItemsInput = z.infer<typeof deleteItemsSchema>;
 
 // 8) rollback_channel
 export const rollbackChannelShape = {
@@ -316,13 +301,9 @@ export const rollbackChannelShape = {
       'When true, preview rollback impact without mutating the database (default false).',
     ),
 };
-export const rollbackChannelSchema = z.object(rollbackChannelShape);
-export type RollbackChannelInput = z.infer<typeof rollbackChannelSchema>;
 
 // 9) get_global_instructions
 export const getGlobalInstructionsShape = {};
-export const getGlobalInstructionsSchema = z.object(getGlobalInstructionsShape);
-export type GetGlobalInstructionsInput = z.infer<typeof getGlobalInstructionsSchema>;
 
 // 10) set_global_instructions
 export const setGlobalInstructionsShape = {
@@ -336,8 +317,6 @@ export const setGlobalInstructionsShape = {
       'Global editorial instructions in Markdown (1-8000 chars) applied across all channels, or null to clear. Channel-level instructions override global instructions where they conflict.',
     ),
 };
-export const setGlobalInstructionsSchema = z.object(setGlobalInstructionsShape);
-export type SetGlobalInstructionsInput = z.infer<typeof setGlobalInstructionsSchema>;
 
 /**
  * Wrap a successful MCP tool payload as JSON text CallToolResult.

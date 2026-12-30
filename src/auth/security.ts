@@ -1,16 +1,23 @@
-import { timingSafeEqualStrings } from './bearer';
+import {
+  bytesToHex,
+  fromBase64Url,
+  hexToBytes,
+  timingSafeEqualStrings,
+  toBase64Url,
+} from './crypto';
 
 const encoder = new TextEncoder();
 
-export const AUTH_ADMIN_KEY = 'auth_admin';
-export const AUTH_SESSION_SECRET_KEY = 'auth_session_secret';
+const AUTH_ADMIN_KEY = 'auth_admin';
+const AUTH_SESSION_SECRET_KEY = 'auth_session_secret';
 export const AUTH_FEED_TOKEN_KEY = 'auth_feed_token';
 export const AUTH_MCP_TOKEN_KEY = 'auth_mcp_token';
 export const AUTH_MCP_TOKEN_ENABLED_KEY = 'auth_mcp_token_enabled';
 
-export const SESSION_COOKIE_NAME = 'rss_mcp_session';
+const SESSION_COOKIE_NAME = 'rss_mcp_session';
 const SESSION_TTL_SECONDS = 7 * 24 * 3600; // 7 days
 const PBKDF2_ITERATIONS = 100_000;
+const MIN_PBKDF2_ITERATIONS = 100_000;
 
 export interface AdminRecord {
   username: string;
@@ -28,46 +35,6 @@ export interface SecurityState {
   mcp_token_updated_at: string | null;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i]!.toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.trim();
-  const len = Math.floor(clean.length / 2);
-  const out = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromBase64Url(input: string): Uint8Array | null {
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
 export function generateRandomHex(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
   crypto.getRandomValues(bytes);
@@ -78,12 +45,7 @@ export function generatePrefixedToken(prefix: string, byteLength = 18): string {
   return `${prefix}_${generateRandomHex(byteLength)}`;
 }
 
-export async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(input));
-  return bytesToHex(new Uint8Array(digest));
-}
-
-export async function hashPassword(password: string, saltHex?: string): Promise<AdminRecord['password_hash'] extends string ? { hash: string; salt: string; iterations: number } : never> {
+async function hashPassword(password: string, saltHex?: string): Promise<{ hash: string; salt: string; iterations: number }> {
   const salt = saltHex ? hexToBytes(saltHex) : crypto.getRandomValues(new Uint8Array(16));
   const baseKey = await crypto.subtle.importKey(
     'raw',
@@ -110,7 +72,14 @@ export async function hashPassword(password: string, saltHex?: string): Promise<
 }
 
 export async function verifyPassword(password: string, record: AdminRecord): Promise<boolean> {
-  const salt = hexToBytes(record.password_salt);
+  const iterations = record.iterations || PBKDF2_ITERATIONS;
+  if (!Number.isInteger(iterations) || iterations < MIN_PBKDF2_ITERATIONS) return false;
+  let salt: Uint8Array;
+  try {
+    salt = hexToBytes(record.password_salt);
+  } catch {
+    return false;
+  }
   const baseKey = await crypto.subtle.importKey(
     'raw',
     encoder.encode(password),
@@ -123,7 +92,7 @@ export async function verifyPassword(password: string, record: AdminRecord): Pro
       name: 'PBKDF2',
       hash: 'SHA-256',
       salt: salt as BufferSource,
-      iterations: record.iterations || PBKDF2_ITERATIONS,
+      iterations,
     },
     baseKey,
     256,
@@ -138,6 +107,20 @@ async function getSetting(db: D1Database, key: string): Promise<{ value: string 
     .bind(key)
     .first<{ value: string | null; updated_at: string }>();
   return row ?? null;
+}
+
+async function getSettings(
+  db: D1Database,
+  keys: readonly string[],
+): Promise<Map<string, { value: string | null; updated_at: string }>> {
+  const placeholders = keys.map(() => '?').join(', ');
+  const { results } = await db
+    .prepare(`SELECT key, value, updated_at FROM settings WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .all<{ key: string; value: string | null; updated_at: string }>();
+  const map = new Map<string, { value: string | null; updated_at: string }>();
+  for (const r of results ?? []) map.set(r.key, { value: r.value, updated_at: r.updated_at });
+  return map;
 }
 
 async function upsertSetting(db: D1Database, key: string, value: string): Promise<string> {
@@ -204,15 +187,22 @@ export async function initAdminAccount(
     iterations,
   };
 
-  const sessionSecret = await getOrCreateSessionSecret(db);
+  const newSessionSecret = generateRandomHex(32);
   const feedToken = generatePrefixedToken('feed');
   const mcpToken = generatePrefixedToken('mcp');
   const now = new Date().toISOString();
 
-  await db.batch([
+  try {
+    await db.batch([
     db
       .prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)')
       .bind(AUTH_ADMIN_KEY, JSON.stringify(admin), now),
+    db
+      .prepare(
+        `INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)
+         ON CONFLICT(key) DO NOTHING`,
+      )
+      .bind(AUTH_SESSION_SECRET_KEY, newSessionSecret, now),
     db
       .prepare(
         `INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)
@@ -231,8 +221,15 @@ export async function initAdminAccount(
          ON CONFLICT(key) DO NOTHING`,
       )
       .bind(AUTH_MCP_TOKEN_ENABLED_KEY, 'false', now),
-  ]);
+    ]);
+  } catch (err) {
+    if (err instanceof Error && /UNIQUE constraint failed/i.test(err.message)) {
+      throw new Error('ALREADY_INITIALIZED');
+    }
+    throw err;
+  }
 
+  const sessionSecret = await getOrCreateSessionSecret(db);
   return { admin, sessionSecret };
 }
 
@@ -245,25 +242,25 @@ export async function resolveEffectiveFeedToken(db: D1Database): Promise<string 
 export async function resolveEffectiveMcpToken(
   db: D1Database,
 ): Promise<{ token: string | undefined; enabled: boolean }> {
-  const [tokenRow, enabledRow] = await Promise.all([
-    getSetting(db, AUTH_MCP_TOKEN_KEY),
-    getSetting(db, AUTH_MCP_TOKEN_ENABLED_KEY),
-  ]);
+  const rows = await getSettings(db, [AUTH_MCP_TOKEN_KEY, AUTH_MCP_TOKEN_ENABLED_KEY]);
+  const tokenRow = rows.get(AUTH_MCP_TOKEN_KEY);
+  const enabledRow = rows.get(AUTH_MCP_TOKEN_ENABLED_KEY);
+  const token = tokenRow?.value?.trim() || undefined;
 
   if (enabledRow?.value !== 'true') {
-    return { token: tokenRow?.value?.trim() || undefined, enabled: false };
+    return { token, enabled: false };
   }
-  const token = tokenRow?.value?.trim() || undefined;
   return { token, enabled: Boolean(token) };
 }
 
 export async function getSecurityState(db: D1Database): Promise<SecurityState> {
-  const [admin, feedRow, mcpRow, enabledRow] = await Promise.all([
+  const [admin, rows] = await Promise.all([
     getAdminRecord(db),
-    getSetting(db, AUTH_FEED_TOKEN_KEY),
-    getSetting(db, AUTH_MCP_TOKEN_KEY),
-    getSetting(db, AUTH_MCP_TOKEN_ENABLED_KEY),
+    getSettings(db, [AUTH_FEED_TOKEN_KEY, AUTH_MCP_TOKEN_KEY, AUTH_MCP_TOKEN_ENABLED_KEY]),
   ]);
+  const feedRow = rows.get(AUTH_FEED_TOKEN_KEY);
+  const mcpRow = rows.get(AUTH_MCP_TOKEN_KEY);
+  const enabledRow = rows.get(AUTH_MCP_TOKEN_ENABLED_KEY);
 
   let feedToken = feedRow?.value?.trim() || '';
   let feedUpdatedAt = feedRow?.updated_at ?? null;
@@ -332,7 +329,7 @@ export async function updateAdminCredentials(
   currentPassword: string,
   newUsername: string,
   newPassword?: string,
-): Promise<AdminRecord> {
+): Promise<{ admin: AdminRecord; sessionSecret: string }> {
   const admin = await getAdminRecord(db);
   if (!admin) throw new Error('NOT_INITIALIZED');
 
@@ -345,7 +342,8 @@ export async function updateAdminCredentials(
   }
 
   let nextAdmin: AdminRecord = { ...admin, username: trimmedUser };
-  if (newPassword !== undefined && newPassword.length > 0) {
+  const passwordChanged = newPassword !== undefined && newPassword.length > 0;
+  if (passwordChanged) {
     if (newPassword.length < 8 || newPassword.length > 256) {
       throw new Error('INVALID_PASSWORD');
     }
@@ -358,8 +356,25 @@ export async function updateAdminCredentials(
     };
   }
 
-  await upsertSetting(db, AUTH_ADMIN_KEY, JSON.stringify(nextAdmin));
-  return nextAdmin;
+  const usernameChanged = trimmedUser !== admin.username;
+  if (!passwordChanged && !usernameChanged) {
+    return { admin: nextAdmin, sessionSecret: await getOrCreateSessionSecret(db) };
+  }
+
+  // Rotate the session secret atomically so every previously issued cookie is invalidated.
+  const sessionSecret = generateRandomHex(32);
+  const now = new Date().toISOString();
+  const upsertSql = `INSERT INTO settings (key, value, version, updated_at)
+       VALUES (?, ?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         version = settings.version + 1,
+         updated_at = excluded.updated_at`;
+  await db.batch([
+    db.prepare(upsertSql).bind(AUTH_ADMIN_KEY, JSON.stringify(nextAdmin), now),
+    db.prepare(upsertSql).bind(AUTH_SESSION_SECRET_KEY, sessionSecret, now),
+  ]);
+  return { admin: nextAdmin, sessionSecret };
 }
 
 // --- HMAC-SHA256 Signed Session Cookies ---
@@ -390,7 +405,7 @@ export async function createSessionToken(
   return `${encodedPayload}.${sig}`;
 }
 
-export async function verifySessionToken(
+async function verifySessionToken(
   token: string,
   secret: string,
 ): Promise<{ username: string } | null> {
@@ -427,36 +442,34 @@ export function extractCookie(cookieHeader: string | undefined, name: string): s
     if (idx === -1) continue;
     const k = pair.slice(0, idx).trim();
     if (k === name) {
-      return decodeURIComponent(pair.slice(idx + 1).trim());
+      try {
+        return decodeURIComponent(pair.slice(idx + 1).trim());
+      } catch {
+        return null;
+      }
     }
   }
   return null;
 }
 
-export function buildSessionCookieHeader(token: string, requestUrl: string): string {
-  const isHttps = requestUrl.startsWith('https://');
+function buildCookie(value: string, maxAge: number, requestUrl: string): string {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${SESSION_COOKIE_NAME}=${value}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
-    `Max-Age=${SESSION_TTL_SECONDS}`,
+    `Max-Age=${maxAge}`,
   ];
-  if (isHttps) parts.push('Secure');
+  if (requestUrl.startsWith('https://')) parts.push('Secure');
   return parts.join('; ');
 }
 
+export function buildSessionCookieHeader(token: string, requestUrl: string): string {
+  return buildCookie(encodeURIComponent(token), SESSION_TTL_SECONDS, requestUrl);
+}
+
 export function buildClearSessionCookieHeader(requestUrl: string): string {
-  const isHttps = requestUrl.startsWith('https://');
-  const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    'Max-Age=0',
-  ];
-  if (isHttps) parts.push('Secure');
-  return parts.join('; ');
+  return buildCookie('', 0, requestUrl);
 }
 
 export async function getAuthenticatedSession(
@@ -468,4 +481,18 @@ export async function getAuthenticatedSession(
   const secretRow = await getSetting(db, AUTH_SESSION_SECRET_KEY);
   if (!secretRow?.value) return null;
   return verifySessionToken(token, secretRow.value);
+}
+
+/**
+ * Same-origin CSRF check for state-changing browser requests.
+ * Allows requests without Origin/Sec-Fetch-Site (non-browser clients, curl, tests).
+ */
+export function isSameOriginRequest(request: Request): boolean {
+  const origin = request.headers.get('Origin');
+  if (origin) {
+    return origin === new URL(request.url).origin;
+  }
+  const site = request.headers.get('Sec-Fetch-Site');
+  if (site && site === 'cross-site') return false;
+  return true;
 }

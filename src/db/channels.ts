@@ -10,7 +10,10 @@ import {
   rowToChannel,
   rowToItemSnapshot,
 } from './types.js';
+import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
 import { computeNextVersionTag } from './version-tag.js';
+
+export { withOptimisticRetry };
 
 export const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
 export const MAX_REVISIONS = 30;
@@ -116,40 +119,29 @@ export function buildPruneRevisionsStmt(
     .bind(slug, slug, maxRevisions);
 }
 
-export function isOptimisticLockError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return err.message.includes('UNIQUE constraint failed') && err.message.includes('revisions');
-}
-
-export async function withOptimisticRetry<T>(
-  fn: () => Promise<T>,
-  maxRetries = 2,
-): Promise<T> {
-  let attempt = 0;
-  while (true) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (err instanceof DbError && err.code === 'CONFLICT' && attempt < maxRetries) {
-        attempt++;
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
 export async function listChannels(
   db: D1Database,
   opts?: ListChannelsOptions,
 ): Promise<ChannelSummary[]> {
   const status = opts?.status;
+  const excludeArchived = !(
+    status === 'all' ||
+    status === 'active' ||
+    status === 'paused' ||
+    status === 'archived'
+  );
+  const itemCountFilter = excludeArchived
+    ? "WHERE channel_slug IN (SELECT slug FROM channels WHERE status != 'archived')"
+    : status === 'active' || status === 'paused'
+      ? `WHERE channel_slug IN (SELECT slug FROM channels WHERE status = '${status}')`
+      : '';
   let sql = `
     SELECT c.*, COALESCE(ic.cnt, 0) AS item_count
     FROM channels c
     LEFT JOIN (
       SELECT channel_slug, COUNT(*) AS cnt
       FROM items
+      ${itemCountFilter}
       GROUP BY channel_slug
     ) ic ON ic.channel_slug = c.slug
   `;
@@ -185,47 +177,35 @@ export async function listChannels(
   }
 
   const slugs = filtered.map((ch) => ch.slug);
-  const useInClause = slugs.length <= 90;
-  const recentSql = useInClause
-    ? `SELECT channel_slug, title
-       FROM (
-         SELECT
-           channel_slug,
-           title,
-           ROW_NUMBER() OVER (
-             PARTITION BY channel_slug
-             ORDER BY published_at DESC, id DESC
-           ) AS rn
-         FROM items
-         WHERE channel_slug IN (${slugs.map(() => '?').join(', ')})
-       )
-       WHERE rn <= 3
-       ORDER BY channel_slug ASC, rn ASC`
-    : `SELECT channel_slug, title
-       FROM (
-         SELECT
-           channel_slug,
-           title,
-           ROW_NUMBER() OVER (
-             PARTITION BY channel_slug
-             ORDER BY published_at DESC, id DESC
-           ) AS rn
-         FROM items
-       )
-       WHERE rn <= 3
-       ORDER BY channel_slug ASC, rn ASC`;
-
-  const recentStmt = useInClause ? db.prepare(recentSql).bind(...slugs) : db.prepare(recentSql);
-  const { results: recentRows } = await recentStmt.all<{ channel_slug: string; title: string }>();
-
   const titlesBySlug = new Map<string, string[]>();
-  for (const row of recentRows) {
-    let list = titlesBySlug.get(row.channel_slug);
-    if (!list) {
-      list = [];
-      titlesBySlug.set(row.channel_slug, list);
+  for (const slugChunk of chunk(slugs, 90)) {
+    const { results: recentRows } = await db
+      .prepare(
+        `SELECT channel_slug, title
+         FROM (
+           SELECT
+             channel_slug,
+             title,
+             ROW_NUMBER() OVER (
+               PARTITION BY channel_slug
+               ORDER BY published_at DESC, id DESC
+             ) AS rn
+           FROM items
+           WHERE channel_slug IN (${slugChunk.map(() => '?').join(', ')})
+         )
+         WHERE rn <= 3
+         ORDER BY channel_slug ASC, rn ASC`,
+      )
+      .bind(...slugChunk)
+      .all<{ channel_slug: string; title: string }>();
+    for (const row of recentRows) {
+      let list = titlesBySlug.get(row.channel_slug);
+      if (!list) {
+        list = [];
+        titlesBySlug.set(row.channel_slug, list);
+      }
+      list.push(row.title);
     }
-    list.push(row.title);
   }
 
   for (const ch of filtered) {
@@ -296,6 +276,9 @@ export async function requireChannel(db: D1Database, slug: string): Promise<Chan
   return channel;
 }
 
+const MAX_TAG_LENGTH = 64;
+const LANGUAGE_REGEX = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/;
+
 const REQUIRED_CREATE_FIELD_SPECS: Record<string, string> = {
   title: 'title (non-empty string, 1-200 chars)',
   description: 'description (non-empty string, 1-1000 chars)',
@@ -362,11 +345,11 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
     if (
       typeof input.instructions !== 'string' ||
       input.instructions.trim().length < 1 ||
-      input.instructions.trim().length > 4000
+      input.instructions.trim().length > MAX_CHANNEL_INSTRUCTIONS_LENGTH
     ) {
       throw new DbError(
         'INVALID_INPUT',
-        'instructions must be between 1 and 4000 characters (or null to clear).',
+        `instructions must be between 1 and ${MAX_CHANNEL_INSTRUCTIONS_LENGTH} characters (or null to clear).`,
         { channel: input.slug },
       );
     }
@@ -378,6 +361,28 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
     throw new DbError('INVALID_INPUT', 'tags must be an array of strings.', {
       channel: input.slug,
     });
+  }
+  if (input.tags !== undefined) {
+    for (const tag of input.tags) {
+      const trimmed = tag.trim();
+      if (trimmed.length === 0 || trimmed.length > MAX_TAG_LENGTH) {
+        throw new DbError(
+          'INVALID_INPUT',
+          `Each tag must be a non-empty string of at most ${MAX_TAG_LENGTH} characters.`,
+          { channel: input.slug },
+        );
+      }
+    }
+  }
+  if (typeof input.language === 'string') {
+    const language = input.language.trim();
+    if (language.length > 0 && !LANGUAGE_REGEX.test(language)) {
+      throw new DbError(
+        'INVALID_INPUT',
+        'language must be a non-empty BCP-47 style tag (e.g. "zh-CN", "en-US").',
+        { channel: input.slug, language: input.language },
+      );
+    }
   }
 }
 
@@ -662,9 +667,9 @@ export async function upsertChannel(
         ? `Updated channel fields: ${changedFields.join(', ')} (${prunedItemDiffs.length} items pruned)`
         : `Updated channel fields: ${changedFields.join(', ')}`;
 
-    let results: D1Result[];
-    try {
-      results = await db.batch([
+    await executeOptimisticBatch(
+      db,
+      [
         db
           .prepare(
             `UPDATE channels
@@ -703,25 +708,10 @@ export async function upsertChannel(
             now,
           ),
         buildPruneRevisionsStmt(db, existing.slug),
-      ]);
-    } catch (err) {
-      if (isOptimisticLockError(err)) {
-        throw new DbError(
-          'CONFLICT',
-          `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-          { channel: existing.slug, expected_version: existing.version },
-        );
-      }
-      throw err;
-    }
-
-    if ((results[0]?.meta.changes ?? 0) === 0) {
-      throw new DbError(
-        'CONFLICT',
-        `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-        { channel: existing.slug, expected_version: existing.version },
-      );
-    }
+      ],
+      existing.slug,
+      existing.version,
+    );
 
     const updatedChannel: Channel = {
       ...existing,
@@ -778,13 +768,6 @@ export async function setChannelStatus(
       existing.version_tag,
       timeZone,
     );
-    const diff: RevisionDiff = {
-      channel: {
-        before: { status: existing.status },
-        after: { status },
-      },
-    };
-
     const nextArchivedAt = status === 'archived' ? now : null;
     const nextPreviousStatus: 'active' | 'paused' | null =
       status === 'archived'
@@ -793,9 +776,20 @@ export async function setChannelStatus(
           : existing.previous_status ?? 'paused'
         : null;
 
-    let results: D1Result[];
-    try {
-      results = await db.batch([
+    const diff: RevisionDiff = {
+      channel: {
+        before: {
+          status: existing.status,
+          previous_status: existing.previous_status ?? null,
+          archived_at: existing.archived_at,
+        },
+        after: { status, previous_status: nextPreviousStatus, archived_at: nextArchivedAt },
+      },
+    };
+
+    await executeOptimisticBatch(
+      db,
+      [
         db
           .prepare(
             `UPDATE channels
@@ -826,25 +820,10 @@ export async function setChannelStatus(
             now,
           ),
         buildPruneRevisionsStmt(db, existing.slug),
-      ]);
-    } catch (err) {
-      if (isOptimisticLockError(err)) {
-        throw new DbError(
-          'CONFLICT',
-          `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-          { channel: existing.slug, expected_version: existing.version },
-        );
-      }
-      throw err;
-    }
-
-    if ((results[0]?.meta.changes ?? 0) === 0) {
-      throw new DbError(
-        'CONFLICT',
-        `Channel "${existing.slug}" was modified concurrently. Please retry.`,
-        { channel: existing.slug, expected_version: existing.version },
-      );
-    }
+      ],
+      existing.slug,
+      existing.version,
+    );
 
     const updatedChannel: Channel = {
       ...existing,

@@ -1,5 +1,5 @@
 import type { Channel, ItemSnapshot } from '../db/types';
-import { extractFirstImageUrl, extractSummary } from '../content/markdown';
+import { resolveItemImage, resolveItemSummary } from './helpers';
 
 // Strip characters that are illegal in XML 1.0 documents.
 const ILLEGAL_XML_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
@@ -85,10 +85,7 @@ export function renderRssXml(
   }
 
   for (const item of items) {
-    const summary =
-      item.summary !== null && item.summary.trim().length > 0
-        ? item.summary
-        : extractSummary(item.content_html);
+    const summary = resolveItemSummary(item);
 
     lines.push('    <item>');
     lines.push(`      <title>${escapeXml(item.title)}</title>`);
@@ -112,7 +109,7 @@ export function renderRssXml(
     if (item.comments) {
       lines.push(`      <comments>${escapeXml(item.comments)}</comments>`);
     }
-    const effectiveImage = item.image || extractFirstImageUrl(item.content_html);
+    const effectiveImage = resolveItemImage(item);
     if (item.enclosure) {
       const length = item.enclosure.length ?? 0;
       lines.push(

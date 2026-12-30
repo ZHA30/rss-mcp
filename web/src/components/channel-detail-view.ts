@@ -5,7 +5,6 @@ import type { MdTabs } from '@material/web/tabs/tabs.js';
 import type {
   ChannelModel,
   ChannelStatus,
-  GlobalInstructionsModel,
   ItemPreview,
   RevisionItem,
   UpdateChannelPayload,
@@ -18,12 +17,12 @@ import {
 } from '../format';
 import { api, type RollbackApiResponse } from '../api';
 import { LocaleController, t } from '../i18n';
+import { isSafeHttpUrl } from '../validation';
 
 @customElement('rss-channel-detail-view')
 export class RssChannelDetailView extends LitElement {
   readonly i18n = new LocaleController(this);
   @property({ type: Object }) channel!: ChannelModel;
-  @property({ type: Object }) globalInstructions?: GlobalInstructionsModel;
   @property({ type: Array }) revisions: RevisionItem[] = [];
   @property({ type: Array }) items: ItemPreview[] = [];
 
@@ -35,6 +34,8 @@ export class RssChannelDetailView extends LitElement {
   @state() private pendingRollbackTarget: RevisionItem | null = null;
   @state() private rollbackDryRun: RollbackApiResponse | null = null;
   @state() private loadingRollbackPreview = false;
+  @state() private rollbackPreviewError = false;
+  private rollbackPreviewSeq = 0;
 
   // Form states
   @state() private channelTitle = '';
@@ -257,24 +258,6 @@ export class RssChannelDetailView extends LitElement {
       --md-outlined-text-field-input-text-font: var(--md-ref-typeface-mono);
       --md-outlined-text-field-input-text-size: 13px;
       --md-outlined-text-field-input-text-line-height: 21px;
-    }
-
-    .quota-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      font: var(--md-sys-typescale-label-small);
-      color: var(--md-sys-color-on-surface-variant);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .quota-left {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
     }
 
     .mono {
@@ -654,28 +637,6 @@ export class RssChannelDetailView extends LitElement {
       color: var(--md-sys-color-on-surface);
     }
 
-    .diff-row.is-del {
-      background: var(--md-sys-color-error-container);
-      color: var(--md-sys-color-on-error-container);
-    }
-
-    .diff-row.is-add {
-      background: var(--md-sys-color-tertiary-container);
-      color: var(--md-sys-color-on-tertiary-container);
-    }
-
-    .diff-sign {
-      font-family: var(--md-ref-typeface-mono);
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-
-    .diff-field-val {
-      font-family: var(--md-ref-typeface-mono);
-      font-size: 12px;
-      color: var(--md-sys-color-on-surface-variant);
-    }
-
     .empty-inline {
       padding: 36px 16px;
       text-align: center;
@@ -768,10 +729,17 @@ export class RssChannelDetailView extends LitElement {
     );
   }
 
-  private emitStatusChange(status: ChannelStatus) {
+  private emitStatusChange(status: ChannelStatus, sw?: { selected: boolean }) {
     this.dispatchEvent(
       new CustomEvent('change-channel-status', {
-        detail: { slug: this.channel.slug, status },
+        detail: {
+          slug: this.channel.slug,
+          status,
+          // Called by the host once the request settles; re-sync the switch on failure.
+          onSettled: (ok: boolean) => {
+            if (!ok && sw) sw.selected = this.channel.status === 'active';
+          },
+        },
         bubbles: true,
         composed: true,
       }),
@@ -860,16 +828,22 @@ export class RssChannelDetailView extends LitElement {
   }
 
   private async openRollbackPreview(rev: RevisionItem) {
+    const seq = ++this.rollbackPreviewSeq;
     this.pendingRollbackTarget = rev;
     this.rollbackDryRun = null;
+    this.rollbackPreviewError = false;
     this.loadingRollbackPreview = true;
     this.rollbackDialog?.show();
     try {
-      this.rollbackDryRun = await api.rollbackChannel(this.channel.slug, rev.version, true);
+      const res = await api.rollbackChannel(this.channel.slug, rev.version, true);
+      if (seq !== this.rollbackPreviewSeq) return;
+      this.rollbackDryRun = res;
     } catch {
+      if (seq !== this.rollbackPreviewSeq) return;
       this.rollbackDryRun = null;
+      this.rollbackPreviewError = true;
     } finally {
-      this.loadingRollbackPreview = false;
+      if (seq === this.rollbackPreviewSeq) this.loadingRollbackPreview = false;
     }
   }
 
@@ -880,12 +854,12 @@ export class RssChannelDetailView extends LitElement {
         detail: {
           slug: this.channel.slug,
           targetVersion: this.pendingRollbackTarget.version,
-          targetTag: this.pendingRollbackTarget.version_tag,
         },
         bubbles: true,
         composed: true,
       }),
     );
+    this.rollbackPreviewSeq++;
     this.pendingRollbackTarget = null;
     this.rollbackDialog?.close();
   }
@@ -906,7 +880,7 @@ export class RssChannelDetailView extends LitElement {
             ? html`
                 ${this.channel.instructions_hash
                   ? html`
-                      <span class="footer-pill" title="频道指令指纹">
+                      <span class="footer-pill" title=${t('detail.instructionsHashTitle')}>
                         <md-icon aria-hidden="true">tag</md-icon>
                         ${this.channel.instructions_hash}
                       </span>
@@ -915,7 +889,7 @@ export class RssChannelDetailView extends LitElement {
                 <span class="footer-pill">
                   <span class="footer-ring">
                     <md-circular-progress
-                      aria-label="频道指令字符用量 ${instLen} / ${MAX_CHANNEL_INSTRUCTIONS}"
+                      aria-label=${t('detail.instructionsQuotaAria', { used: instLen, max: MAX_CHANNEL_INSTRUCTIONS })}
                       value=${instRatio}
                     ></md-circular-progress>
                   </span>
@@ -1016,8 +990,8 @@ export class RssChannelDetailView extends LitElement {
                     : t('channels.switchPausedTitle')}
                   ?selected=${this.channel.status === 'active'}
                   @change=${(e: Event) => {
-                    const selected = (e.target as HTMLInputElement & { selected: boolean }).selected;
-                    this.emitStatusChange(selected ? 'active' : 'paused');
+                    const sw = e.target as HTMLInputElement & { selected: boolean };
+                    this.emitStatusChange(sw.selected ? 'active' : 'paused', sw);
                   }}
                 ></md-switch>
                 <md-icon-button
@@ -1420,7 +1394,7 @@ export class RssChannelDetailView extends LitElement {
                                       >
                                         <md-icon aria-hidden="true">content_copy</md-icon>
                                       </md-icon-button>
-                                      ${item.link
+                                      ${isSafeHttpUrl(item.link)
                                         ? html`
                                             <md-icon-button
                                               aria-label=${t('detail.openLink')}
@@ -1482,6 +1456,14 @@ export class RssChannelDetailView extends LitElement {
                         <div class="diff-row">…</div>
                       </div>
                     `
+                  : this.rollbackPreviewError
+                    ? html`
+                        <div class="diff-section">
+                          <div class="diff-row" role="alert">
+                            ${t('detail.rollbackPreviewError')}
+                          </div>
+                        </div>
+                      `
                   : rollbackDryRun
                     ? html`
                         ${rollbackDryRun.channel_fields_reverted.length > 0
@@ -1523,6 +1505,18 @@ export class RssChannelDetailView extends LitElement {
                                 <div class="diff-heading">
                                   ${t('detail.diffRestored', {
                                     count: rollbackDryRun.items_restored,
+                                  })}
+                                </div>
+                              </div>
+                            `
+                          : null}
+
+                        ${rollbackDryRun.items_reverted > 0
+                          ? html`
+                              <div class="diff-section">
+                                <div class="diff-heading">
+                                  ${t('detail.diffReverted', {
+                                    count: rollbackDryRun.items_reverted,
                                   })}
                                 </div>
                               </div>

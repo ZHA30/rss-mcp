@@ -5,34 +5,38 @@ import {
   generatePrefixedToken,
   generateRandomHex,
   getAuthenticatedSession,
-  sha256Hex,
+  isSameOriginRequest,
 } from './security';
+import { sha256Hex, timingSafeEqualStrings, toBase64Url } from './crypto';
 
 const encoder = new TextEncoder();
+
+const ALLOWED_SCOPES = ['mcp'] as const;
+const MAX_STATE_LENGTH = 512;
+const LAST_USED_THROTTLE_MS = 5 * 60 * 1000;
+const ORPHAN_CLIENT_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
+const CODE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
+
+/** Returns normalized scope string, or null if it contains unsupported tokens. */
+function normalizeScope(raw: string): string | null {
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return 'mcp';
+  for (const t of tokens) {
+    if (!(ALLOWED_SCOPES as readonly string[]).includes(t)) return null;
+  }
+  return [...new Set(tokens)].join(' ');
+}
 
 const AUTH_CODE_TTL_SECONDS = 300; // 5 minutes
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
 const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
 
-export interface OAuthClientRow {
+interface OAuthClientRow {
   client_id: string;
   client_name: string;
   redirect_uris_json: string;
   created_at: string;
-}
-
-export interface OAuthTokenRow {
-  id: string;
-  client_id: string;
-  client_name: string;
-  redirect_host: string;
-  scope: string;
-  access_token_hash: string;
-  refresh_token_hash: string;
-  access_expires_at: string;
-  refresh_expires_at: string;
-  authorized_at: string;
-  last_used_at: string;
 }
 
 export interface OAuthGrantView {
@@ -65,12 +69,7 @@ function isAllowedRedirectUri(raw: string): boolean {
 
 async function computePkceS256(codeVerifier: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(codeVerifier));
-  const bytes = new Uint8Array(digest);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return toBase64Url(new Uint8Array(digest));
 }
 
 function parseRedirectUris(json: string): string[] {
@@ -94,20 +93,27 @@ export async function verifyOAuthAccessToken(
   const now = new Date().toISOString();
   const row = await db
     .prepare(
-      `SELECT id, access_expires_at FROM oauth_tokens
+      `SELECT id, access_expires_at, last_used_at FROM oauth_tokens
        WHERE access_token_hash = ? AND access_expires_at > ?
        LIMIT 1`,
     )
     .bind(hash, now)
-    .first<{ id: string; access_expires_at: string }>();
+    .first<{ id: string; access_expires_at: string; last_used_at: string | null }>();
 
   if (!row) return false;
 
-  // Best-effort last_used_at update
-  await db
-    .prepare('UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?')
-    .bind(now, row.id)
-    .run();
+  // Best-effort, throttled last_used_at update: never fail a valid request on write errors.
+  const lastUsed = row.last_used_at ? Date.parse(row.last_used_at) : NaN;
+  if (Number.isNaN(lastUsed) || Date.now() - lastUsed > LAST_USED_THROTTLE_MS) {
+    try {
+      await db
+        .prepare('UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?')
+        .bind(now, row.id)
+        .run();
+    } catch (err) {
+      console.error('oauth last_used_at update failed', err);
+    }
+  }
   return true;
 }
 
@@ -156,9 +162,18 @@ export async function revokeAllOAuthGrants(db: D1Database): Promise<number> {
 
 export async function purgeExpiredOAuthRecords(db: D1Database): Promise<void> {
   const now = new Date().toISOString();
+  const orphanCutoff = new Date(Date.now() - ORPHAN_CLIENT_MAX_AGE_MS).toISOString();
   await db.batch([
     db.prepare('DELETE FROM oauth_codes WHERE expires_at <= ?').bind(now),
     db.prepare('DELETE FROM oauth_tokens WHERE refresh_expires_at <= ?').bind(now),
+    db
+      .prepare(
+        `DELETE FROM oauth_clients
+         WHERE created_at < ?
+           AND client_id NOT IN (SELECT client_id FROM oauth_tokens)
+           AND client_id NOT IN (SELECT client_id FROM oauth_codes)`,
+      )
+      .bind(orphanCutoff),
   ]);
 }
 
@@ -247,7 +262,7 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
     const clientId = c.req.query('client_id')?.trim() ?? '';
     const redirectUri = c.req.query('redirect_uri')?.trim() ?? '';
     const responseType = c.req.query('response_type')?.trim() ?? '';
-    const scope = c.req.query('scope')?.trim() || 'mcp';
+    const rawScope = c.req.query('scope')?.trim() ?? '';
     const state = c.req.query('state') ?? '';
     const codeChallenge = c.req.query('code_challenge')?.trim() ?? '';
     const codeChallengeMethod = c.req.query('code_challenge_method')?.trim() ?? '';
@@ -271,6 +286,18 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: 'invalid_redirect_uri', error_description: 'redirect_uri not registered for client' }, 400);
     }
 
+    if (state.length > MAX_STATE_LENGTH) {
+      return c.json({ error: 'invalid_request', error_description: 'state too long' }, 400);
+    }
+
+    const scope = normalizeScope(rawScope);
+    if (scope === null) {
+      const target = new URL(redirectUri);
+      target.searchParams.set('error', 'invalid_scope');
+      if (state) target.searchParams.set('state', state);
+      return c.redirect(target.toString(), 302);
+    }
+
     if (responseType !== 'code') {
       const target = new URL(redirectUri);
       target.searchParams.set('error', 'unsupported_response_type');
@@ -278,7 +305,7 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.redirect(target.toString(), 302);
     }
 
-    if (!codeChallenge || codeChallengeMethod !== 'S256') {
+    if (!CODE_CHALLENGE_RE.test(codeChallenge) || codeChallengeMethod !== 'S256') {
       const target = new URL(redirectUri);
       target.searchParams.set('error', 'invalid_request');
       target.searchParams.set('error_description', 'PKCE S256 code_challenge is required');
@@ -303,6 +330,9 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
   // Consent decision API called by the authenticated Web UI
   app.post('/api/oauth/authorize/decision', async (c) => {
     await ensureSchema(c.env.DB);
+    if (!isSameOriginRequest(c.req.raw)) {
+      return c.json({ error: 'Cross-origin request rejected', code: 'CSRF_REJECTED' }, 403);
+    }
     const session = await getAuthenticatedSession(c.env.DB, c.req.header('Cookie'));
     if (!session) {
       return c.json({ error: 'Unauthorized' }, 401);
@@ -318,11 +348,19 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
     const decision = body.decision;
     const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : '';
     const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : '';
-    const scope = typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'mcp';
+    const rawScope = typeof body.scope === 'string' ? body.scope.trim() : '';
     const state = typeof body.state === 'string' ? body.state : '';
     const codeChallenge = typeof body.code_challenge === 'string' ? body.code_challenge.trim() : '';
     const codeChallengeMethod =
       typeof body.code_challenge_method === 'string' ? body.code_challenge_method.trim() : 'S256';
+
+    if (state.length > MAX_STATE_LENGTH) {
+      return c.json({ error: 'state too long' }, 400);
+    }
+    const scope = normalizeScope(rawScope);
+    if (scope === null) {
+      return c.json({ error: 'Unsupported scope' }, 400);
+    }
 
     const client = await c.env.DB.prepare(
       'SELECT client_id, client_name, redirect_uris_json, created_at FROM oauth_clients WHERE client_id = ?',
@@ -347,7 +385,7 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ redirect_to: target.toString() });
     }
 
-    if (!codeChallenge || codeChallengeMethod !== 'S256') {
+    if (!CODE_CHALLENGE_RE.test(codeChallenge) || codeChallengeMethod !== 'S256') {
       return c.json({ error: 'PKCE S256 code_challenge is required' }, 400);
     }
 
@@ -416,10 +454,15 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
         return c.json({ error: 'invalid_request', error_description: 'Missing required parameters' }, 400);
       }
 
+      if (!CODE_VERIFIER_RE.test(codeVerifier)) {
+        return c.json({ error: 'invalid_request', error_description: 'Invalid code_verifier' }, 400);
+      }
+
       const codeHash = await sha256Hex(code);
+      // Atomic one-time consumption: only one concurrent request can receive the row.
       const codeRow = await c.env.DB.prepare(
-        `SELECT code_hash, client_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at
-         FROM oauth_codes WHERE code_hash = ? LIMIT 1`,
+        `DELETE FROM oauth_codes WHERE code_hash = ?
+         RETURNING code_hash, client_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at`,
       )
         .bind(codeHash)
         .first<{
@@ -436,9 +479,6 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
         return c.json({ error: 'invalid_grant', error_description: 'Invalid authorization code' }, 400);
       }
 
-      // Always consume one-time code immediately
-      await c.env.DB.prepare('DELETE FROM oauth_codes WHERE code_hash = ?').bind(codeHash).run();
-
       if (
         codeRow.expires_at <= nowIso ||
         codeRow.client_id !== clientId ||
@@ -448,7 +488,7 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       }
 
       const computedChallenge = await computePkceS256(codeVerifier);
-      if (computedChallenge !== codeRow.code_challenge) {
+      if (!(await timingSafeEqualStrings(computedChallenge, codeRow.code_challenge))) {
         return c.json({ error: 'invalid_grant', error_description: 'PKCE code_verifier mismatch' }, 400);
       }
 
@@ -538,14 +578,26 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       const accessExpiresAt = new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
       const refreshExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_SECONDS * 1000).toISOString();
 
-      await c.env.DB.prepare(
+      // Compare-and-swap on the old refresh hash so a reused token can rotate only once.
+      const res = await c.env.DB.prepare(
         `UPDATE oauth_tokens
          SET access_token_hash = ?, refresh_token_hash = ?,
              access_expires_at = ?, refresh_expires_at = ?, last_used_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND refresh_token_hash = ?`,
       )
-        .bind(nextAccessHash, nextRefreshHash, accessExpiresAt, refreshExpiresAt, nowIso, tokenRow.id)
+        .bind(
+          nextAccessHash,
+          nextRefreshHash,
+          accessExpiresAt,
+          refreshExpiresAt,
+          nowIso,
+          tokenRow.id,
+          refreshHash,
+        )
         .run();
+      if ((res.meta.changes ?? 0) !== 1) {
+        return c.json({ error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' }, 400);
+      }
 
       return c.json(
         {

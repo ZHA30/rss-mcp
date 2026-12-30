@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { z } from 'zod';
 import { createMiddleware } from 'hono/factory';
 import type { Env } from '../env';
 import { ensureSchema } from '../db/schema';
@@ -12,14 +14,14 @@ import {
   unarchiveChannel,
   upsertChannel,
 } from '../db/channels';
-import { listItems } from '../db/items';
+import { countItems, listItems } from '../db/items';
 import { listRevisions, rollbackChannel } from '../db/revisions';
 import {
   getGlobalInstructions,
   MAX_GLOBAL_INSTRUCTIONS_LENGTH,
   setGlobalInstructions,
 } from '../db/settings';
-import type { Channel, ChannelStatus, RevisionRecord } from '../db/types';
+import type { Channel, RevisionRecord } from '../db/types';
 import { buildFeedUrl } from '../feed/rss';
 import { renderOpml } from '../feed/opml';
 import {
@@ -34,7 +36,7 @@ import {
   resolveEffectiveFeedToken,
   rotateManagedToken,
   setManagedMcpTokenEnabled,
-  sha256Hex,
+  isSameOriginRequest,
   updateAdminCredentials,
   updateManagedFeedToken,
   verifyPassword,
@@ -44,6 +46,7 @@ import {
   revokeAllOAuthGrants,
   revokeOAuthGrant,
 } from '../auth/oauth';
+import { computeInstructionsHash } from '../auth/crypto';
 
 const adminAuthMiddleware = createMiddleware<{
   Bindings: Env;
@@ -57,12 +60,6 @@ const adminAuthMiddleware = createMiddleware<{
   c.set('adminUsername', session.username);
   await next();
 });
-
-async function computeInstructionsHash(instructions: string | null): Promise<string | null> {
-  if (!instructions) return null;
-  const full = await sha256Hex(instructions);
-  return full.slice(0, 12);
-}
 
 async function serializeChannel(
   ch: Channel & { item_count?: number },
@@ -125,7 +122,7 @@ function serializeRevision(rev: RevisionRecord) {
   };
 }
 
-function handleDbError(c: { json: (data: unknown, status?: number) => Response }, err: unknown) {
+function handleDbError(c: Context, err: unknown) {
   if (err instanceof DbError) {
     const status =
       err.code === 'CHANNEL_NOT_FOUND' || err.code === 'REVISION_NOT_FOUND'
@@ -135,11 +132,96 @@ function handleDbError(c: { json: (data: unknown, status?: number) => Response }
           : 400;
     return c.json({ error: err.message, code: err.code, ...(err.details ?? {}) }, status);
   }
-  const msg = err instanceof Error ? err.message : 'Internal server error';
-  return c.json({ error: msg, code: 'INTERNAL_ERROR' }, 500);
+  console.error('Unhandled admin API error', err);
+  return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
+/** Parse the request body as a JSON object; returns null on invalid JSON or non-object. */
+async function readJsonObject(c: Context): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await c.req.json();
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
+    return body as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+type ParsedBody<T> = { ok: true; data: T } | { ok: false; res: Response };
+
+/** Read + validate a JSON body with Zod; failure carries a ready 400 response. */
+async function parseBody<S extends z.ZodType>(
+  c: Context,
+  schema: S,
+): Promise<ParsedBody<z.infer<S>>> {
+  const raw = await readJsonObject(c);
+  if (!raw) return { ok: false, res: c.json({ error: 'Invalid JSON body' }, 400) };
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = issue?.path.join('.') ?? '';
+    return {
+      ok: false,
+      res: c.json(
+        {
+          error: `Invalid request body${path ? `: ${path}` : ''}`,
+          code: 'INVALID_BODY',
+        },
+        400,
+      ),
+    };
+  }
+  return { ok: true, data: parsed.data };
+}
+
+const nullableString = z.string().nullable();
+
+const channelFieldsSchema = z.object({
+  title: z.string().optional(),
+  description: z.string().optional(),
+  max_items: z.number().optional(),
+  language: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  site_url: nullableString.optional(),
+  image_url: nullableString.optional(),
+  ttl: z.number().nullable().optional(),
+  instructions: nullableString.optional(),
+});
+
+const credentialsSchema = z.object({
+  username: z.string().default(''),
+  password: z.string().default(''),
+});
+const createChannelSchema = channelFieldsSchema.extend({ slug: z.string().default('') });
+const statusSchema = z.object({ status: z.enum(['active', 'paused', 'archived']) });
+const rollbackSchema = z.object({
+  target_version: z.union([z.number(), z.string()]).optional(),
+  dry_run: z.boolean().optional(),
+});
+const globalInstructionsSchema = z.object({ instructions: nullableString.default(null) });
+const rotateTokenSchema = z.object({ target: z.enum(['feed', 'mcp']) });
+const feedTokenSchema = z.object({ token: z.string().default('') });
+const mcpEnabledSchema = z.object({ enabled: z.boolean().default(false) });
+const accountSchema = z.object({
+  username: z.string().default(''),
+  currentPassword: z.string().default(''),
+  newPassword: z.string().optional(),
+});
+
+const csrfMiddleware = createMiddleware<{ Bindings: Env }>(async (c, next) => {
+  const method = c.req.method;
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    if (!isSameOriginRequest(c.req.raw)) {
+      return c.json({ error: 'Cross-origin request rejected', code: 'CSRF_REJECTED' }, 403);
+    }
+  }
+  await next();
+});
+
 export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
+  // Same-origin CSRF protection for every state-changing admin API call.
+  app.use('/api/admin/*', csrfMiddleware);
+
   // --- Auth endpoints (public) ---
 
   app.get('/api/admin/auth/status', async (c) => {
@@ -158,15 +240,9 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.post('/api/admin/auth/setup', async (c) => {
     await ensureSchema(c.env.DB);
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-
-    const username = typeof body.username === 'string' ? body.username : '';
-    const password = typeof body.password === 'string' ? body.password : '';
+    const parsed = await parseBody(c, credentialsSchema);
+    if (!parsed.ok) return parsed.res;
+    const { username, password } = parsed.data;
 
     try {
       const { admin, sessionSecret } = await initAdminAccount(
@@ -196,15 +272,10 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: 'Not initialized', code: 'NOT_INITIALIZED' }, 403);
     }
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-
-    const username = typeof body.username === 'string' ? body.username.trim() : '';
-    const password = typeof body.password === 'string' ? body.password : '';
+    const parsed = await parseBody(c, credentialsSchema);
+    if (!parsed.ok) return parsed.res;
+    const username = parsed.data.username.trim();
+    const password = parsed.data.password;
 
     const validUser = username === admin.username;
     const validPass = await verifyPassword(password, admin);
@@ -250,36 +321,24 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
 
   // Create channel
   admin.post('/channels', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
+    const parsed = await parseBody(c, createChannelSchema);
+    if (!parsed.ok) return parsed.res;
+    const body = parsed.data;
 
     try {
       const result = await upsertChannel(
         c.env.DB,
         {
-          slug: String(body.slug ?? '').trim().toLowerCase(),
-          title: typeof body.title === 'string' ? body.title : undefined,
-          description: typeof body.description === 'string' ? body.description : undefined,
-          max_items: typeof body.max_items === 'number' ? body.max_items : undefined,
-          language: typeof body.language === 'string' ? body.language : undefined,
-          tags: Array.isArray(body.tags) ? (body.tags as string[]) : [],
-          site_url:
-            body.site_url === null || typeof body.site_url === 'string'
-              ? (body.site_url as string | null)
-              : null,
-          image_url:
-            body.image_url === null || typeof body.image_url === 'string'
-              ? (body.image_url as string | null)
-              : null,
-          ttl: body.ttl === null || typeof body.ttl === 'number' ? (body.ttl as number | null) : null,
-          instructions:
-            body.instructions === null || typeof body.instructions === 'string'
-              ? (body.instructions as string | null)
-              : null,
+          slug: body.slug.trim().toLowerCase(),
+          title: body.title,
+          description: body.description,
+          max_items: body.max_items,
+          language: body.language,
+          tags: body.tags ?? [],
+          site_url: body.site_url ?? null,
+          image_url: body.image_url ?? null,
+          ttl: body.ttl ?? null,
+          instructions: body.instructions ?? null,
         },
         c.env.TIMEZONE,
       );
@@ -289,7 +348,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       const serialized = await serializeChannel(result.channel, origin, feedToken, 0);
       return c.json({ channel: serialized, created: result.created }, 201);
     } catch (err) {
-      return handleDbError(c as never, err);
+      return handleDbError(c, err);
     }
   });
 
@@ -302,13 +361,14 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     }
 
     const origin = new URL(c.req.url).origin;
-    const [feedToken, revisions, items] = await Promise.all([
+    const [feedToken, revisions, items, itemCount] = await Promise.all([
       resolveEffectiveFeedToken(c.env.DB),
       listRevisions(c.env.DB, slug, 20),
       listItems(c.env.DB, slug, { limit: channel.max_items, includeContent: false }),
+      countItems(c.env.DB, slug),
     ]);
 
-    const serializedChannel = await serializeChannel(channel, origin, feedToken, items.length);
+    const serializedChannel = await serializeChannel(channel, origin, feedToken, itemCount);
     const serializedItems = items.map((it) => ({
       guid: it.guid,
       title: it.title,
@@ -337,70 +397,60 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   // Update channel config & instructions
   admin.patch('/channels/:slug', async (c) => {
     const slug = c.req.param('slug');
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
+    const parsed = await parseBody(c, channelFieldsSchema);
+    if (!parsed.ok) return parsed.res;
+    const body = parsed.data;
 
     try {
       const result = await upsertChannel(
         c.env.DB,
         {
           slug,
-          ...(typeof body.title === 'string' ? { title: body.title } : {}),
-          ...(typeof body.description === 'string' ? { description: body.description } : {}),
-          ...(typeof body.max_items === 'number' ? { max_items: body.max_items } : {}),
-          ...(typeof body.language === 'string' ? { language: body.language } : {}),
-          ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
-          ...(body.site_url !== undefined ? { site_url: body.site_url as string | null } : {}),
-          ...(body.image_url !== undefined ? { image_url: body.image_url as string | null } : {}),
-          ...(body.ttl !== undefined ? { ttl: body.ttl as number | null } : {}),
-          ...(body.instructions !== undefined
-            ? { instructions: body.instructions as string | null }
-            : {}),
+          ...(body.title !== undefined ? { title: body.title } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.max_items !== undefined ? { max_items: body.max_items } : {}),
+          ...(body.language !== undefined ? { language: body.language } : {}),
+          ...(body.tags !== undefined ? { tags: body.tags } : {}),
+          ...(body.site_url !== undefined ? { site_url: body.site_url } : {}),
+          ...(body.image_url !== undefined ? { image_url: body.image_url } : {}),
+          ...(body.ttl !== undefined ? { ttl: body.ttl } : {}),
+          ...(body.instructions !== undefined ? { instructions: body.instructions } : {}),
         },
         c.env.TIMEZONE,
       );
 
       const origin = new URL(c.req.url).origin;
-      const [feedToken, items] = await Promise.all([
+      const [feedToken, itemCount] = await Promise.all([
         resolveEffectiveFeedToken(c.env.DB),
-        listItems(c.env.DB, slug, { limit: result.channel.max_items, includeContent: false }),
+        countItems(c.env.DB, slug),
       ]);
-      const serialized = await serializeChannel(result.channel, origin, feedToken, items.length);
+      const serialized = await serializeChannel(result.channel, origin, feedToken, itemCount);
       return c.json({
         channel: serialized,
         pruned: result.pruned ?? 0,
       });
     } catch (err) {
-      return handleDbError(c as never, err);
+      return handleDbError(c, err);
     }
   });
 
   // Set channel status
   admin.post('/channels/:slug/status', async (c) => {
     const slug = c.req.param('slug');
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-
-    const status = body.status as ChannelStatus;
+    const parsed = await parseBody(c, statusSchema);
+    if (!parsed.ok) return parsed.res;
+    const status = parsed.data.status;
     try {
       const result = await setChannelStatus(c.env.DB, slug, status, c.env.TIMEZONE);
       const origin = new URL(c.req.url).origin;
-      const [feedToken, items] = await Promise.all([
+      const [feedToken, itemCount] = await Promise.all([
         resolveEffectiveFeedToken(c.env.DB),
-        listItems(c.env.DB, slug, { limit: result.channel.max_items, includeContent: false }),
+        countItems(c.env.DB, slug),
       ]);
-      const serialized = await serializeChannel(result.channel, origin, feedToken, items.length);
+      const serialized = await serializeChannel(result.channel, origin, feedToken, itemCount);
       return c.json({ channel: serialized });
     } catch (err) {
-      return handleDbError(c as never, err);
+      return handleDbError(c, err);
     }
   });
 
@@ -410,32 +460,24 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     try {
       const result = await unarchiveChannel(c.env.DB, slug, c.env.TIMEZONE);
       const origin = new URL(c.req.url).origin;
-      const [feedToken, items] = await Promise.all([
+      const [feedToken, itemCount] = await Promise.all([
         resolveEffectiveFeedToken(c.env.DB),
-        listItems(c.env.DB, slug, { limit: result.channel.max_items, includeContent: false }),
+        countItems(c.env.DB, slug),
       ]);
-      const serialized = await serializeChannel(result.channel, origin, feedToken, items.length);
+      const serialized = await serializeChannel(result.channel, origin, feedToken, itemCount);
       return c.json({ channel: serialized });
     } catch (err) {
-      return handleDbError(c as never, err);
+      return handleDbError(c, err);
     }
   });
 
   // Rollback channel (dry_run preview or execute)
   admin.post('/channels/:slug/rollback', async (c) => {
     const slug = c.req.param('slug');
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-
-    const targetVersion =
-      typeof body.target_version === 'number' || typeof body.target_version === 'string'
-        ? body.target_version
-        : undefined;
-    const dryRun = body.dry_run === true;
+    const parsed = await parseBody(c, rollbackSchema);
+    if (!parsed.ok) return parsed.res;
+    const targetVersion = parsed.data.target_version;
+    const dryRun = parsed.data.dry_run === true;
 
     try {
       const result = await rollbackChannel(
@@ -446,11 +488,11 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         dryRun,
       );
       const origin = new URL(c.req.url).origin;
-      const [feedToken, items] = await Promise.all([
+      const [feedToken, itemCount] = await Promise.all([
         resolveEffectiveFeedToken(c.env.DB),
-        listItems(c.env.DB, slug, { limit: result.channel.max_items, includeContent: false }),
+        countItems(c.env.DB, slug),
       ]);
-      const serialized = await serializeChannel(result.channel, origin, feedToken, items.length);
+      const serialized = await serializeChannel(result.channel, origin, feedToken, itemCount);
       return c.json({
         channel: serialized,
         version: result.version,
@@ -463,7 +505,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         channel_fields_reverted: result.channel_fields_reverted,
       });
     } catch (err) {
-      return handleDbError(c as never, err);
+      return handleDbError(c, err);
     }
   });
 
@@ -477,17 +519,9 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   admin.put('/global-instructions', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-
-    const instructions =
-      body.instructions === null || typeof body.instructions === 'string'
-        ? (body.instructions as string | null)
-        : null;
+    const parsed = await parseBody(c, globalInstructionsSchema);
+    if (!parsed.ok) return parsed.res;
+    const instructions = parsed.data.instructions;
 
     try {
       const result = await setGlobalInstructions(c.env.DB, instructions);
@@ -496,7 +530,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         max_length: MAX_GLOBAL_INSTRUCTIONS_LENGTH,
       });
     } catch (err) {
-      return handleDbError(c as never, err);
+      return handleDbError(c, err);
     }
   });
 
@@ -510,28 +544,17 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   admin.post('/security/rotate-token', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-    const target = body.target === 'feed' || body.target === 'mcp' ? body.target : null;
-    if (!target) {
-      return c.json({ error: 'Invalid target' }, 400);
-    }
+    const parsed = await parseBody(c, rotateTokenSchema);
+    if (!parsed.ok) return parsed.res;
+    const target = parsed.data.target;
     const res = await rotateManagedToken(c.env.DB, target);
     return c.json({ target, ...res });
   });
 
   admin.put('/security/feed-token', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-    const token = typeof body.token === 'string' ? body.token : '';
+    const parsed = await parseBody(c, feedTokenSchema);
+    if (!parsed.ok) return parsed.res;
+    const token = parsed.data.token;
     try {
       const res = await updateManagedFeedToken(c.env.DB, token);
       return c.json(res);
@@ -541,39 +564,26 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   admin.put('/security/mcp-token-enabled', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-    const enabled = body.enabled === true;
+    const parsed = await parseBody(c, mcpEnabledSchema);
+    if (!parsed.ok) return parsed.res;
+    const enabled = parsed.data.enabled;
     const res = await setManagedMcpTokenEnabled(c.env.DB, enabled);
     return c.json(res);
   });
 
   admin.put('/security/account', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'Invalid JSON body' }, 400);
-    }
-    const username = typeof body.username === 'string' ? body.username : '';
-    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
-    const newPassword =
-      typeof body.newPassword === 'string' && body.newPassword.length > 0
-        ? body.newPassword
-        : undefined;
+    const parsed = await parseBody(c, accountSchema);
+    if (!parsed.ok) return parsed.res;
+    const { username, currentPassword } = parsed.data;
+    const newPassword = parsed.data.newPassword ? parsed.data.newPassword : undefined;
 
     try {
-      const updated = await updateAdminCredentials(
+      const { admin: updated, sessionSecret } = await updateAdminCredentials(
         c.env.DB,
         currentPassword,
         username,
         newPassword,
       );
-      const sessionSecret = await getOrCreateSessionSecret(c.env.DB);
       const token = await createSessionToken(updated.username, sessionSecret);
       return c.json(
         { ok: true, username: updated.username },

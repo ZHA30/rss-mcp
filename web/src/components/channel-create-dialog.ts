@@ -14,6 +14,7 @@ export class RssChannelCreateDialog extends LitElement {
   @property({ type: Array }) archivedSlugs: string[] = [];
 
   @query('md-dialog') private dialogEl!: MdDialog;
+  @state() private submitting = false;
 
   @state() private slug = '';
   @state() private channelTitle = '';
@@ -183,7 +184,19 @@ export class RssChannelCreateDialog extends LitElement {
     }
   `;
 
+  /** Closes the dialog; the host calls this only after creation succeeds. */
+  public close() {
+    this.submitting = false;
+    this.dialogEl?.close();
+  }
+
+  /** Lets the host mark the dialog busy while the create request is in flight. */
+  public setSubmitting(value: boolean) {
+    this.submitting = value;
+  }
+
   public open() {
+    this.submitting = false;
     this.slug = '';
     this.channelTitle = '';
     this.description = '';
@@ -215,6 +228,7 @@ export class RssChannelCreateDialog extends LitElement {
   }
 
   private async handleCreate() {
+    if (this.submitting) return;
     const errs: Record<string, string> = {};
     const slug = this.slug.trim().toLowerCase();
     if (!SLUG_REGEX.test(slug)) {
@@ -299,6 +313,7 @@ export class RssChannelCreateDialog extends LitElement {
       instructions: trimmedInst || null,
     };
 
+    this.submitting = true;
     this.dispatchEvent(
       new CustomEvent('create-channel', {
         detail: payload,
@@ -306,7 +321,6 @@ export class RssChannelCreateDialog extends LitElement {
         composed: true,
       }),
     );
-    this.dialogEl?.close();
   }
 
   render() {
@@ -470,7 +484,7 @@ export class RssChannelCreateDialog extends LitElement {
           <md-outlined-button @click=${() => this.dialogEl?.close()}>
             ${t('common.cancel')}
           </md-outlined-button>
-          <md-filled-button @click=${() => void this.handleCreate()}>
+          <md-filled-button ?disabled=${this.submitting} @click=${() => void this.handleCreate()}>
             ${t('common.create')}
           </md-filled-button>
         </div>

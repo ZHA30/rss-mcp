@@ -9,6 +9,7 @@ import {
   listActiveSlugs,
   listChannels,
   listChannelsLite,
+  MAX_REVISIONS,
   purgeExpiredArchivedChannels,
   setChannelStatus,
   SLUG_REGEX,
@@ -17,6 +18,7 @@ import {
 } from '../src/db/channels.js';
 import worker from '../src/index.js';
 import {
+  countItems,
   deleteItem,
   deleteItems,
   getRecentItemTitles,
@@ -25,11 +27,7 @@ import {
   type PreparedItem,
   publishItems,
 } from '../src/db/items.js';
-import {
-  listRevisions,
-  MAX_REVISIONS_PER_CHANNEL,
-  rollbackChannel,
-} from '../src/db/revisions.js';
+import { listRevisions, rollbackChannel } from '../src/db/revisions.js';
 import {
   getGlobalInstructions,
   MAX_GLOBAL_INSTRUCTIONS_LENGTH,
@@ -691,7 +689,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(revs[1]?.diff.rolled_back_to).toBe(2);
     });
 
-    it('prunes revisions beyond MAX_REVISIONS_PER_CHANNEL and rejects rollback past retained history', async () => {
+    it('prunes revisions beyond MAX_REVISIONS and rejects rollback past retained history', async () => {
       await upsertChannel(env.DB, {
         slug: 'many-revs',
         title: 'Title 1',
@@ -710,7 +708,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       }
 
       const revs = await listRevisions(env.DB, 'many-revs', 50);
-      expect(revs).toHaveLength(MAX_REVISIONS_PER_CHANNEL);
+      expect(revs).toHaveLength(MAX_REVISIONS);
       expect(revs[0]?.version).toBe(33);
       expect(revs[revs.length - 1]?.version).toBe(4);
 
@@ -1891,6 +1889,136 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(res.configured).toBe(true);
       expect(res.version).toBe(1);
       expect(res.instructions).toBe(exact);
+    });
+  });
+
+  describe('countItems, archive rollback preservation, and >90 channels chunking', () => {
+    it('countItems returns exact item count for a channel', async () => {
+      await upsertChannel(env.DB, {
+        slug: 'count-ch',
+        title: 'Count Channel',
+        description: 'Testing countItems',
+        tags: ['test'],
+        language: 'en-US',
+        max_items: 50,
+      });
+      expect(await countItems(env.DB, 'count-ch')).toBe(0);
+
+      await publishItems(env.DB, 'count-ch', [
+        makeItem('g-1', 'One', '2026-05-01T00:00:00Z'),
+        makeItem('g-2', 'Two', '2026-05-02T00:00:00Z'),
+        makeItem('g-3', 'Three', '2026-05-03T00:00:00Z'),
+      ]);
+      expect(await countItems(env.DB, 'count-ch')).toBe(3);
+
+      await deleteItem(env.DB, 'count-ch', 'g-2');
+      expect(await countItems(env.DB, 'count-ch')).toBe(2);
+    });
+
+    it('preserves previous_status and archived_at when rolling back to an archived state', async () => {
+      // v1: active
+      await upsertChannel(env.DB, {
+        slug: 'arch-rb',
+        title: 'Archive Rollback',
+        description: 'Test archive metadata preservation',
+        tags: ['test'],
+        language: 'en-US',
+        max_items: 20,
+      });
+      // v2: paused
+      await setChannelStatus(env.DB, 'arch-rb', 'paused');
+      // v3: archived (previous_status = 'paused', archived_at = T1)
+      const v3 = await setChannelStatus(env.DB, 'arch-rb', 'archived');
+      const originalArchivedAt = v3.channel.archived_at;
+      expect(originalArchivedAt).toBeTruthy();
+      expect(v3.channel.previous_status).toBe('paused');
+
+      // Backdate archived_at in DB & revision diff to verify rollback does NOT reset timer to now
+      const olderArchivedAt = '2026-01-10T12:00:00.000Z';
+      await env.DB.prepare('UPDATE channels SET archived_at = ? WHERE slug = ?')
+        .bind(olderArchivedAt, 'arch-rb')
+        .run();
+
+      // v4: unarchive back to paused (records before: { status: 'archived', previous_status: 'paused', archived_at: olderArchivedAt })
+      const v4 = await setChannelStatus(env.DB, 'arch-rb', 'paused');
+      expect(v4.channel.status).toBe('paused');
+      expect(v4.channel.archived_at).toBeNull();
+      expect(v4.channel.previous_status).toBeNull();
+
+      // Rollback from v4 to v3 (archived)
+      const rb = await rollbackChannel(env.DB, 'arch-rb', 3);
+      expect(rb.channel.status).toBe('archived');
+      expect(rb.channel.previous_status).toBe('paused');
+      expect(rb.channel.archived_at).toBe(olderArchivedAt);
+
+      const persisted = await getChannel(env.DB, 'arch-rb');
+      expect(persisted?.status).toBe('archived');
+      expect(persisted?.previous_status).toBe('paused');
+      expect(persisted?.archived_at).toBe(olderArchivedAt);
+    });
+
+    it('listItems with includeContent: false returns content_md: null for html items', async () => {
+      await upsertChannel(env.DB, {
+        slug: 'html-meta',
+        title: 'HTML Meta',
+        description: 'Test includeContent false',
+        tags: ['test'],
+        language: 'en-US',
+        max_items: 20,
+      });
+      await publishItems(env.DB, 'html-meta', [
+        {
+          ...makeItem('html-1', 'HTML Item', '2026-05-01T00:00:00Z'),
+          content_format: 'html',
+          content_md: null,
+          content_html: '<p>Raw HTML</p>',
+        },
+        makeItem('md-1', 'MD Item', '2026-05-02T00:00:00Z'),
+      ]);
+
+      const items = await listItems(env.DB, 'html-meta', { includeContent: false });
+      const htmlItem = items.find((i) => i.guid === 'html-1');
+      const mdItem = items.find((i) => i.guid === 'md-1');
+      expect(htmlItem?.content_md).toBeNull();
+      expect(htmlItem?.content_html).toBe('');
+      expect(mdItem?.content_md).toBe('');
+      expect(mdItem?.content_html).toBe('');
+    });
+
+    it('listChannels chunks recent_titles queries cleanly when >90 channels exist', async () => {
+      const total = 95;
+      const now = new Date().toISOString();
+      const chStmts: D1PreparedStatement[] = [];
+      const itemStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < total; i++) {
+        const slug = `bulk-${String(i).padStart(3, '0')}`;
+        chStmts.push(
+          env.DB.prepare(
+            `INSERT INTO channels (
+              slug, title, description, tags_json, language, max_items,
+              status, version, version_tag, created_at, updated_at
+            ) VALUES (?, ?, ?, '["bulk"]', 'en-US', 10, 'active', 1, '2026.05.01.1', ?, ?)`,
+          ).bind(slug, `Bulk ${i}`, `Desc ${i}`, now, now),
+        );
+        itemStmts.push(
+          env.DB.prepare(
+            `INSERT INTO items (
+              channel_slug, guid, guid_is_permalink, title, content_format,
+              content_md, content_html, categories_json, published_at, created_at, updated_at
+            ) VALUES (?, ?, 0, ?, 'md', 'body', '<p>body</p>', '[]', ?, ?, ?)`,
+          ).bind(slug, `g-${i}`, `Title ${i}`, now, now, now),
+        );
+      }
+      await env.DB.batch(chStmts);
+      await env.DB.batch(itemStmts);
+
+      const channels = await listChannels(env.DB, { tag: 'bulk' });
+      expect(channels).toHaveLength(total);
+      expect(channels.every((ch) => ch.item_count === 1 && ch.recent_titles.length === 1)).toBe(
+        true,
+      );
+      const last = channels.find((ch) => ch.slug === 'bulk-094');
+      expect(last?.recent_titles).toEqual(['Title 94']);
     });
   });
 });

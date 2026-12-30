@@ -31,6 +31,7 @@ import {
 } from '../db/settings';
 import { resolveGuid } from '../content/guid';
 import { extractSummary, renderMarkdownToSafeHtml, sanitizeHtml } from '../content/markdown';
+import { computeInstructionsHash } from '../auth/crypto';
 import { buildFeedUrl } from '../feed/rss';
 import {
   deleteItemsShape,
@@ -60,18 +61,7 @@ const SERVER_INSTRUCTIONS = [
 const GLOBAL_INSTRUCTIONS_PRECEDENCE =
   'Channel instructions override global instructions where they conflict; otherwise follow both.';
 
-const textEncoder = new TextEncoder();
-
-async function computeInstructionsHash(instructions: string | null): Promise<string | null> {
-  if (!instructions) return null;
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(instructions));
-  const bytes = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < 6; i++) {
-    hex += bytes[i]!.toString(16).padStart(2, '0');
-  }
-  return hex;
-}
+const SERVER_VERSION = '0.1.0';
 
 function getFeedUrls(
   channel: Pick<Channel, 'slug'>,
@@ -239,10 +229,23 @@ function handleToolError(err: unknown): CallToolResult {
       ...(err.details ?? {}),
     });
   }
-  if (err instanceof Error) {
-    return mcpError(err.message, { code: 'INTERNAL_ERROR' });
-  }
+  console.error('[rss-mcp] Unhandled tool error:', err);
   return mcpError('Unexpected internal error', { code: 'INTERNAL_ERROR' });
+}
+
+/** Wraps a resource read callback so non-DbError failures are logged and sanitized. */
+function safeResource<A extends unknown[], R>(
+  fn: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+  return async (...args: A) => {
+    try {
+      return await fn(...args);
+    } catch (err) {
+      if (err instanceof DbError) throw err;
+      console.error('[rss-mcp] Unhandled resource error:', err);
+      throw new Error('Unexpected internal error');
+    }
+  };
 }
 
 /**
@@ -258,7 +261,7 @@ export function createMcpServer(
   const server = new McpServer(
     {
       name: 'rss-mcp',
-      version: '0.1.0',
+      version: SERVER_VERSION,
     },
     {
       instructions: SERVER_INSTRUCTIONS,
@@ -733,7 +736,7 @@ export function createMcpServer(
         'JSON directory of active and paused RSS channels with feed URLs, OPML URL, and global_instructions metadata.',
       mimeType: 'application/json',
     },
-    async (uri) => {
+    safeResource(async (uri) => {
       const [channels, globalInstructions] = await Promise.all([
         listChannels(env.DB),
         getGlobalInstructions(env.DB),
@@ -759,7 +762,7 @@ export function createMcpServer(
           },
         ],
       };
-    },
+    }),
   );
 
   // Read-only Resource: rss://instructions
@@ -771,7 +774,7 @@ export function createMcpServer(
       description: 'Global editorial instructions (Markdown) applied across all RSS channels.',
       mimeType: 'text/markdown',
     },
-    async (uri) => {
+    safeResource(async (uri) => {
       const globalInstructions = await getGlobalInstructions(env.DB);
       return {
         contents: [
@@ -782,7 +785,7 @@ export function createMcpServer(
           },
         ],
       };
-    },
+    }),
   );
 
   // Read-only ResourceTemplate: rss://channels/{slug}/instructions
@@ -794,7 +797,7 @@ export function createMcpServer(
       description: 'Per-channel editorial instructions (Markdown) for a specific RSS channel.',
       mimeType: 'text/markdown',
     },
-    async (uri, variables) => {
+    safeResource(async (uri, variables) => {
       const slug = Array.isArray(variables.slug) ? variables.slug[0] : variables.slug;
       const channel = await requireChannel(env.DB, String(slug ?? ''));
       return {
@@ -806,7 +809,7 @@ export function createMcpServer(
           },
         ],
       };
-    },
+    }),
   );
 
   return server;

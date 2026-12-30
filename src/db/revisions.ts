@@ -2,11 +2,10 @@ import {
   buildPruneRevisionsStmt,
   channelToMetaSnapshot,
   DbError,
-  isOptimisticLockError,
   MAX_REVISIONS,
   requireChannel,
-  withOptimisticRetry,
 } from './channels.js';
+import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
 import {
   type Channel,
   type ChannelMetaSnapshot,
@@ -22,8 +21,6 @@ import {
   sourcesEqual,
 } from './types.js';
 import { computeNextVersionTag } from './version-tag.js';
-
-export const MAX_REVISIONS_PER_CHANNEL = MAX_REVISIONS;
 
 export interface RollbackResult {
   channel: Channel;
@@ -122,6 +119,7 @@ export async function rollbackChannel(
         .prepare(
           `SELECT version, version_tag FROM revisions
            WHERE channel_slug = ? AND version_tag = ?
+           ORDER BY version DESC
            LIMIT 1`,
         )
         .bind(slug, tag)
@@ -203,13 +201,17 @@ export async function rollbackChannel(
     if (!contiguous) {
       throw new DbError(
         'INVALID_ROLLBACK',
-        `Cannot rollback channel "${slug}" to version ${target}: required revisions (${target + 1}..${channel.version}) are not all available in history (max retained: ${MAX_REVISIONS_PER_CHANNEL}).`,
+        `Cannot rollback channel "${slug}" to version ${target}: required revisions (${target + 1}..${channel.version}) are not all available in history (max retained: ${MAX_REVISIONS}).`,
         { channel: slug, target_version: target, current_version: channel.version },
       );
     }
 
     // 1. Compute target channel metadata by replaying inverse channel diffs
-    const currentMeta = channelToMetaSnapshot(channel);
+    const currentMeta: ChannelMetaSnapshot = {
+      ...channelToMetaSnapshot(channel),
+      previous_status: channel.previous_status ?? null,
+      archived_at: channel.archived_at,
+    };
     const targetMeta: ChannelMetaSnapshot = {
       ...currentMeta,
       tags: [...currentMeta.tags],
@@ -228,6 +230,8 @@ export async function rollbackChannel(
       if (chBefore.language !== undefined) targetMeta.language = chBefore.language;
       if (chBefore.max_items !== undefined) targetMeta.max_items = chBefore.max_items;
       if (chBefore.status !== undefined) targetMeta.status = chBefore.status;
+      if (chBefore.previous_status !== undefined) targetMeta.previous_status = chBefore.previous_status;
+      if (chBefore.archived_at !== undefined) targetMeta.archived_at = chBefore.archived_at;
     }
 
     const channelBefore: Partial<ChannelMetaSnapshot> = {};
@@ -285,6 +289,33 @@ export async function rollbackChannel(
       channelFieldsReverted.push('status');
     }
 
+    // Normalize archive bookkeeping for the target state
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    if (targetMeta.status === 'archived') {
+      // Legacy revisions may lack archive bookkeeping: fall back to sane values
+      if (!targetMeta.archived_at) targetMeta.archived_at = now;
+      if (!targetMeta.previous_status) {
+        targetMeta.previous_status =
+          currentMeta.status === 'active' || currentMeta.status === 'paused'
+            ? currentMeta.status
+            : 'paused';
+      }
+    } else {
+      targetMeta.archived_at = null;
+      targetMeta.previous_status = null;
+    }
+    if (targetMeta.previous_status !== currentMeta.previous_status) {
+      channelBefore.previous_status = currentMeta.previous_status ?? null;
+      channelAfter.previous_status = targetMeta.previous_status ?? null;
+      channelFieldsReverted.push('previous_status');
+    }
+    if (targetMeta.archived_at !== currentMeta.archived_at) {
+      channelBefore.archived_at = currentMeta.archived_at ?? null;
+      channelAfter.archived_at = targetMeta.archived_at ?? null;
+      channelFieldsReverted.push('archived_at');
+    }
+
     // 2. Compute target item states by replaying inverse item diffs
     const touchedGuids = new Set<string>();
     for (const rev of revisions) {
@@ -297,12 +328,16 @@ export async function rollbackChannel(
 
     const currentByGuid = new Map<string, ItemSnapshot>();
     if (touchedGuids.size > 0) {
-      const { results: currentRows } = await db
-        .prepare('SELECT * FROM items WHERE channel_slug = ?')
-        .bind(slug)
-        .all<ItemRow>();
-      for (const row of currentRows) {
-        currentByGuid.set(row.guid, rowToItemSnapshot(row));
+      for (const guidChunk of chunk([...touchedGuids], 90)) {
+        const { results: currentRows } = await db
+          .prepare(
+            `SELECT * FROM items WHERE channel_slug = ? AND guid IN (${guidChunk.map(() => '?').join(', ')})`,
+          )
+          .bind(slug, ...guidChunk)
+          .all<ItemRow>();
+        for (const row of currentRows) {
+          currentByGuid.set(row.guid, rowToItemSnapshot(row));
+        }
       }
     }
 
@@ -448,8 +483,6 @@ export async function rollbackChannel(
     }
 
     const newVersion = channel.version + 1;
-    const nowDate = new Date();
-    const now = nowDate.toISOString();
     const newVersionTag = await computeNextVersionTag(
       db,
       slug,
@@ -473,15 +506,13 @@ export async function rollbackChannel(
 
     const summary = `Rolled back channel from v${channel.version} to v${target}`;
 
-    const nextArchivedAt = targetMeta.status === 'archived' ? now : null;
-
     const channelUpdateIndex = stmts.length;
     stmts.push(
       db
         .prepare(
           `UPDATE channels
            SET title = ?, description = ?, tags_json = ?, site_url = ?, image_url = ?, ttl = ?, instructions = ?, language = ?,
-               max_items = ?, status = ?, archived_at = ?,
+               max_items = ?, status = ?, previous_status = ?, archived_at = ?,
                version = version + 1, version_tag = ?, updated_at = ?
            WHERE slug = ? AND version = ?`,
         )
@@ -496,7 +527,8 @@ export async function rollbackChannel(
           targetMeta.language,
           targetMeta.max_items,
           targetMeta.status,
-          nextArchivedAt,
+          targetMeta.previous_status ?? null,
+          targetMeta.archived_at ?? null,
           newVersionTag,
           now,
           slug,
@@ -508,30 +540,10 @@ export async function rollbackChannel(
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(slug, newVersion, newVersionTag, 'rollback', summary, JSON.stringify(rollbackDiff), now),
-      buildPruneRevisionsStmt(db, slug, MAX_REVISIONS_PER_CHANNEL),
+      buildPruneRevisionsStmt(db, slug, MAX_REVISIONS),
     );
 
-    let results: D1Result[];
-    try {
-      results = await db.batch(stmts);
-    } catch (err) {
-      if (isOptimisticLockError(err)) {
-        throw new DbError(
-          'CONFLICT',
-          `Channel "${slug}" was modified concurrently. Please retry.`,
-          { channel: slug, expected_version: channel.version },
-        );
-      }
-      throw err;
-    }
-
-    if ((results[channelUpdateIndex]?.meta.changes ?? 0) === 0) {
-      throw new DbError(
-        'CONFLICT',
-        `Channel "${slug}" was modified concurrently. Please retry.`,
-        { channel: slug, expected_version: channel.version },
-      );
-    }
+    await executeOptimisticBatch(db, stmts, slug, channel.version, channelUpdateIndex);
 
     const updatedChannel: Channel = {
       ...channel,
@@ -545,7 +557,8 @@ export async function rollbackChannel(
       language: targetMeta.language,
       max_items: targetMeta.max_items,
       status: targetMeta.status,
-      archived_at: nextArchivedAt,
+      previous_status: targetMeta.previous_status ?? null,
+      archived_at: targetMeta.archived_at ?? null,
       version: newVersion,
       version_tag: newVersionTag,
       updated_at: now,

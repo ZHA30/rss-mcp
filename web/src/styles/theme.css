@@ -1,6 +1,6 @@
 /* Material Design 3 Semantic Token System (Light & Dark)
- * Expressive editorial palette seeded from warm amber-terracotta (#C65200 / #FB923C)
- * with opaque MD3 tonal surfaces, unified atomic/shorthand typescale, and clean Outlined cards.
+ * Static baseline tokens (M3 purple #6750A4); overridden at runtime by dynamic-theme.ts
+ * (Material dynamic color from the user's seed). Opaque MD3 tonal surfaces, unified atomic/shorthand typescale, and clean Outlined cards.
  */
 
 :root {

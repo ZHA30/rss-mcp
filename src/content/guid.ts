@@ -11,7 +11,7 @@ function isTrackingParam(key: string): boolean {
   return lower.startsWith('utm_') || TRACKING_PARAMS.has(lower);
 }
 
-export function normalizeTitle(title: string): string {
+function normalizeTitle(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
@@ -100,7 +100,10 @@ export async function resolveGuid(input: ResolveGuidInput): Promise<ResolvedGuid
     };
   }
 
-  const datePart = input.publishedAt.slice(0, 10);
+  const parsedDate = new Date(input.publishedAt);
+  const datePart = Number.isNaN(parsedDate.getTime())
+    ? input.publishedAt.slice(0, 10)
+    : parsedDate.toISOString().slice(0, 10);
   const hashInput = `${normalizeTitle(input.title)}|${datePart}`;
   const hashHex = await sha256Hex(hashInput);
   return {

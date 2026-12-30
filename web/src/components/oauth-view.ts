@@ -36,12 +36,18 @@ export class RssOauthView extends LitElement {
   @state() private showNewPwd = false;
   @state() private showConfirmPwd = false;
   @state() private accountError = '';
-  @state() private passwordError = '';
+  @state() private currentPasswordError = '';
+  @state() private newPasswordError = '';
   @state() private confirmError = '';
 
   willUpdate(changed: Map<PropertyKey, unknown>) {
-    if (changed.has('security') && this.security && !this.editUsername) {
-      this.editUsername = this.security.username;
+    if (changed.has('security') && this.security) {
+      const prev = changed.get('security') as SecuritySettingsModel | undefined;
+      const prevUsername = prev?.username;
+      // Sync unless the user has diverged from the previously known server value.
+      if (!this.editUsername || this.editUsername === prevUsername) {
+        this.editUsername = this.security.username;
+      }
     }
   }
 
@@ -546,7 +552,8 @@ export class RssOauthView extends LitElement {
   private handleSaveAccount(e: Event) {
     e.preventDefault();
     this.accountError = '';
-    this.passwordError = '';
+    this.currentPasswordError = '';
+    this.newPasswordError = '';
     this.confirmError = '';
 
     const user = this.editUsername.trim();
@@ -555,11 +562,11 @@ export class RssOauthView extends LitElement {
       return;
     }
     if (!this.currentPassword) {
-      this.passwordError = t('security.errCurrentPwd');
+      this.currentPasswordError = t('security.errCurrentPwd');
       return;
     }
     if (this.newPassword && this.newPassword.length < 8) {
-      this.passwordError = t('security.errNewPwdMin');
+      this.newPasswordError = t('security.errNewPwdMin');
       return;
     }
     if (this.newPassword && this.newPassword !== this.confirmPassword) {
@@ -573,14 +580,22 @@ export class RssOauthView extends LitElement {
           username: user,
           currentPassword: this.currentPassword,
           newPassword: this.newPassword || undefined,
+          onSuccess: () => this.clearPasswordFields(),
         },
         bubbles: true,
         composed: true,
       }),
     );
+  }
+
+  /** Clear password inputs; call only after the account update API succeeded. */
+  clearPasswordFields() {
     this.currentPassword = '';
     this.newPassword = '';
     this.confirmPassword = '';
+    this.currentPasswordError = '';
+    this.newPasswordError = '';
+    this.confirmError = '';
   }
 
   private renderKeysPanel() {
@@ -802,11 +817,11 @@ export class RssOauthView extends LitElement {
             autocomplete="current-password"
             ?required=${true}
             .value=${this.currentPassword}
-            ?error=${Boolean(this.passwordError) && !this.newPassword}
-            .errorText=${!this.newPassword ? this.passwordError : ''}
+            ?error=${Boolean(this.currentPasswordError)}
+            .errorText=${this.currentPasswordError}
             @input=${(e: Event) => {
               this.currentPassword = (e.target as HTMLInputElement).value;
-              if (this.passwordError) this.passwordError = '';
+              if (this.currentPasswordError) this.currentPasswordError = '';
             }}
           >
             <md-icon slot="leading-icon" aria-hidden="true">lock</md-icon>
@@ -827,11 +842,11 @@ export class RssOauthView extends LitElement {
             type=${this.showNewPwd ? 'text' : 'password'}
             autocomplete="new-password"
             .value=${this.newPassword}
-            ?error=${Boolean(this.passwordError) && Boolean(this.newPassword)}
-            .errorText=${this.newPassword ? this.passwordError : ''}
+            ?error=${Boolean(this.newPasswordError)}
+            .errorText=${this.newPasswordError}
             @input=${(e: Event) => {
               this.newPassword = (e.target as HTMLInputElement).value;
-              if (this.passwordError) this.passwordError = '';
+              if (this.newPasswordError) this.newPasswordError = '';
             }}
           >
             <md-icon slot="leading-icon" aria-hidden="true">key</md-icon>
@@ -972,7 +987,7 @@ export class RssOauthView extends LitElement {
         <div slot="headline">${t('security.editFeedHeadline')}</div>
         <form id="edit-feed-token-form" slot="content" @submit=${this.handleSaveFeedToken} novalidate>
           <md-outlined-text-field
-            label="FEED_TOKEN"
+            label=${t('security.feedToken')}
             type="text"
             ?required=${true}
             .value=${this.draftFeedToken}

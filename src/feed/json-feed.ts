@@ -1,5 +1,5 @@
 import type { Channel, ItemSnapshot } from '../db/types';
-import { extractFirstImageUrl, extractSummary } from '../content/markdown';
+import { resolveItemImage, resolveItemSummary } from './helpers';
 import { buildFeedUrl } from './rss';
 
 export interface JsonFeedAuthor {
@@ -48,10 +48,7 @@ export function renderJsonFeed(
   const feedUrl = buildFeedUrl(origin, channel.slug, 'json');
 
   const feedItems: JsonFeedItem[] = items.map((item) => {
-    const summary =
-      item.summary !== null && item.summary.trim().length > 0
-        ? item.summary
-        : extractSummary(item.content_html);
+    const summary = resolveItemSummary(item);
 
     const entry: JsonFeedItem = {
       id: item.guid,
@@ -74,7 +71,7 @@ export function renderJsonFeed(
       entry.tags = item.categories;
     }
 
-    const effectiveImage = item.image || extractFirstImageUrl(item.content_html);
+    const effectiveImage = resolveItemImage(item);
     if (effectiveImage) {
       entry.image = effectiveImage;
     }

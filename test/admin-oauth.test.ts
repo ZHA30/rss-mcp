@@ -1,6 +1,7 @@
 import { SELF, env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureSchema, resetSchemaCache } from '../src/db/schema';
+import { purgeExpiredOAuthRecords } from '../src/auth/oauth';
 
 const BASE = 'https://rss-mcp.test';
 
@@ -77,6 +78,19 @@ describe('Admin Auth, Security Keys & Channel Control Plane', () => {
       }),
     });
     expect(updRes.status).toBe(200);
+    const rotatedCookie = extractSessionCookie(updRes);
+    expect(rotatedCookie).toContain('rss_mcp_session=');
+    expect(rotatedCookie).not.toBe(cookie);
+
+    // Old session cookie is invalidated after password/username change; new cookie works
+    const oldCookieRes = await SELF.fetch(`${BASE}/api/admin/security`, {
+      headers: { Cookie: cookie },
+    });
+    expect(oldCookieRes.status).toBe(401);
+    const newCookieRes = await SELF.fetch(`${BASE}/api/admin/security`, {
+      headers: { Cookie: rotatedCookie },
+    });
+    expect(newCookieRes.status).toBe(200);
 
     // Old password rejected, new password accepted
     const badLogin = await SELF.fetch(`${BASE}/api/admin/auth/login`, {
@@ -367,5 +381,204 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
     });
     expect(revokedMcp.status).toBe(401);
+  });
+
+  it('enforces single-use auth codes and CAS refresh token rotation under concurrency', async () => {
+    const setupRes = await SELF.fetch(`${BASE}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'oauth-password-123' }),
+    });
+    const cookie = extractSessionCookie(setupRes);
+
+    const redirectUri = 'https://client.example.test/cb';
+    const regRes = await SELF.fetch(`${BASE}/oauth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Race Client', redirect_uris: [redirectUri] }),
+    });
+    const { client_id } = (await regRes.json()) as { client_id: string };
+
+    const verifier = 'concurrent-pkce-verifier-string-with-sufficient-length-43chars';
+    const challenge = await pkceChallenge(verifier);
+    const decisionRes = await SELF.fetch(`${BASE}/api/oauth/authorize/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        decision: 'approve',
+        client_id,
+        redirect_uri: redirectUri,
+        scope: 'mcp',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+      }),
+    });
+    const { redirect_to } = (await decisionRes.json()) as { redirect_to: string };
+    const code = new URL(redirect_to).searchParams.get('code')!;
+
+    // Concurrent authorization_code exchange: exactly one succeeds
+    const exchange = () =>
+      SELF.fetch(`${BASE}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri,
+          client_id,
+          code_verifier: verifier,
+        }),
+      });
+    const [ex1, ex2] = await Promise.all([exchange(), exchange()]);
+    expect([ex1.status, ex2.status].sort()).toEqual([200, 400]);
+
+    const okEx = ex1.status === 200 ? ex1 : ex2;
+    const { refresh_token } = (await okEx.json()) as { refresh_token: string };
+
+    // Concurrent refresh_token rotation: CAS ensures exactly one succeeds
+    const rotate = () =>
+      SELF.fetch(`${BASE}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token,
+          client_id,
+        }),
+      });
+    const [r1, r2] = await Promise.all([rotate(), rotate()]);
+    expect([r1.status, r2.status].sort()).toEqual([200, 400]);
+  });
+
+  it('rejects cross-origin state-changing requests via CSRF check and purges orphan OAuth clients', async () => {
+    const setupRes = await SELF.fetch(`${BASE}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'csrf-password-123' }),
+    });
+    const cookie = extractSessionCookie(setupRes);
+
+    // Cross-origin Origin header rejected on admin POST
+    const csrfOriginRes = await SELF.fetch(`${BASE}/api/admin/channels`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ slug: 'evil-ch', title: 'Evil' }),
+    });
+    expect(csrfOriginRes.status).toBe(403);
+
+    // Sec-Fetch-Site: cross-site rejected on admin POST
+    const csrfFetchSiteRes = await SELF.fetch(`${BASE}/api/admin/channels`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({ slug: 'evil-ch-2', title: 'Evil 2' }),
+    });
+    expect(csrfFetchSiteRes.status).toBe(403);
+
+    // Cross-origin rejected on /api/oauth/authorize/decision
+    const csrfDecisionRes = await SELF.fetch(`${BASE}/api/oauth/authorize/decision`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ decision: 'approve', client_id: 'x', redirect_uri: 'https://x.test/cb' }),
+    });
+    expect(csrfDecisionRes.status).toBe(403);
+
+    // Same-origin Origin header succeeds
+    const sameOriginRes = await SELF.fetch(`${BASE}/api/admin/channels`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: BASE,
+      },
+      body: JSON.stringify({
+        slug: 'good-ch',
+        title: 'Good',
+        description: 'Good channel',
+        max_items: 20,
+        language: 'en-US',
+      }),
+    });
+    expect(sameOriginRes.status).toBe(201);
+
+    // HEAD /feed/:file short-circuits with headers & empty body, and isolates ETags by format
+    const secRes = await SELF.fetch(`${BASE}/api/admin/security`, {
+      headers: { Cookie: cookie },
+    });
+    const { security } = (await secRes.json()) as { security: { feed_token: string } };
+
+    const headXml = await SELF.fetch(`${BASE}/feed/good-ch.xml?token=${security.feed_token}`, {
+      method: 'HEAD',
+    });
+    expect(headXml.status).toBe(200);
+    expect(await headXml.text()).toBe('');
+    const xmlEtag = headXml.headers.get('ETag')!;
+    expect(xmlEtag).toBe('"rss-good-ch-xml-v1"');
+
+    const headXml304 = await SELF.fetch(`${BASE}/feed/good-ch.xml?token=${security.feed_token}`, {
+      method: 'HEAD',
+      headers: { 'If-None-Match': xmlEtag },
+    });
+    expect(headXml304.status).toBe(304);
+
+    // Cross-format ETag isolation: XML ETag must NOT 304 the JSON feed
+    const jsonWithXmlEtag = await SELF.fetch(
+      `${BASE}/feed/good-ch.json?token=${security.feed_token}`,
+      { headers: { 'If-None-Match': xmlEtag } },
+    );
+    expect(jsonWithXmlEtag.status).toBe(200);
+    expect(jsonWithXmlEtag.headers.get('ETag')).toBe('"rss-good-ch-json-v1"');
+
+    // Orphan OAuth client cleanup: >30d without tokens/codes deleted; recent or active kept
+    const oldIso = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();
+    const recentIso = new Date().toISOString();
+    const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        'INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at) VALUES (?, ?, ?, ?)',
+      ).bind('dcr_orphan_old', 'Old Orphan', '["https://a.test/cb"]', oldIso),
+      env.DB.prepare(
+        'INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at) VALUES (?, ?, ?, ?)',
+      ).bind('dcr_recent', 'Recent Orphan', '["https://b.test/cb"]', recentIso),
+      env.DB.prepare(
+        'INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at) VALUES (?, ?, ?, ?)',
+      ).bind('dcr_active_old', 'Old Active', '["https://c.test/cb"]', oldIso),
+      env.DB.prepare(
+        `INSERT INTO oauth_tokens (
+          id, client_id, client_name, redirect_host, scope,
+          access_token_hash, refresh_token_hash,
+          access_expires_at, refresh_expires_at, authorized_at, last_used_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        'grant_keep',
+        'dcr_active_old',
+        'Old Active',
+        'c.test',
+        'mcp',
+        'hash_at',
+        'hash_rt',
+        futureIso,
+        futureIso,
+        oldIso,
+        oldIso,
+      ),
+    ]);
+
+    await purgeExpiredOAuthRecords(env.DB);
+    const { results } = await env.DB.prepare(
+      'SELECT client_id FROM oauth_clients ORDER BY client_id',
+    ).all<{ client_id: string }>();
+    expect(results.map((r) => r.client_id)).toEqual(['dcr_active_old', 'dcr_recent']);
   });
 });

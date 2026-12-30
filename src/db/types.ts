@@ -139,6 +139,8 @@ export interface ChannelMetaSnapshot {
   language: string;
   max_items: number;
   status: ChannelStatus;
+  previous_status?: 'active' | 'paused' | null;
+  archived_at?: string | null;
 }
 
 export interface RevisionItemDiff {

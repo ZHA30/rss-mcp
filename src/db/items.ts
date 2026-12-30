@@ -1,10 +1,5 @@
-import {
-  buildPruneRevisionsStmt,
-  DbError,
-  isOptimisticLockError,
-  requireChannel,
-  withOptimisticRetry,
-} from './channels.js';
+import { buildPruneRevisionsStmt, DbError, requireChannel } from './channels.js';
+import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
 import {
   type Channel,
   enclosuresEqual,
@@ -22,6 +17,8 @@ import {
   sourcesEqual,
 } from './types.js';
 import { computeNextVersionTag } from './version-tag.js';
+
+const MAX_LIST_LIMIT = 500;
 
 export interface PreparedItem {
   guid: string;
@@ -163,6 +160,7 @@ export async function listItems(
   }
 
   const includeContent = opts?.includeContent ?? true;
+  const limit = opts?.limit === undefined ? undefined : Math.min(Math.max(Math.trunc(opts.limit), 0), MAX_LIST_LIMIT);
   const columns = includeContent
     ? 'id, channel_slug, guid, guid_is_permalink, title, link, author, summary, content_format, content_md, content_html, categories_json, comments, enclosure_json, source_json, image, published_at, created_at, updated_at'
     : 'id, channel_slug, guid, guid_is_permalink, title, link, author, summary, content_format, categories_json, comments, enclosure_json, source_json, image, published_at, created_at, updated_at';
@@ -170,12 +168,12 @@ export async function listItems(
   const { whereSql, binds } = buildListItemsWhere(slug, opts);
   let sql = `SELECT ${columns} FROM items ${whereSql} ORDER BY published_at DESC, id DESC`;
 
-  if (opts?.limit !== undefined && opts?.offset !== undefined) {
+  if (limit !== undefined && opts?.offset !== undefined) {
     sql += ' LIMIT ? OFFSET ?';
-    binds.push(opts.limit, opts.offset);
-  } else if (opts?.limit !== undefined) {
+    binds.push(limit, opts.offset);
+  } else if (limit !== undefined) {
     sql += ' LIMIT ?';
-    binds.push(opts.limit);
+    binds.push(limit);
   } else if (opts?.offset !== undefined) {
     sql += ' LIMIT -1 OFFSET ?';
     binds.push(opts.offset);
@@ -193,7 +191,7 @@ export async function listItems(
       author: row.author,
       summary: row.summary,
       content_format: contentFormat,
-      content_md: includeContent ? (contentFormat === 'html' ? null : row.content_md) : '',
+      content_md: contentFormat === 'html' ? null : includeContent ? row.content_md : '',
       content_html: includeContent ? row.content_html : '',
       categories: parseCategoriesJson(row.categories_json),
       comments: row.comments ?? null,
@@ -234,6 +232,32 @@ export async function listItemsWithMeta(
     total_count: totalCount,
     has_more: hasMore,
   };
+}
+
+export async function countItems(db: D1Database, slug: string): Promise<number> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM items WHERE channel_slug = ?')
+    .bind(slug)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+async function fetchItemsByGuids(
+  db: D1Database,
+  slug: string,
+  guids: string[],
+): Promise<ItemRow[]> {
+  const rows: ItemRow[] = [];
+  for (const guidChunk of chunk(guids, 90)) {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM items WHERE channel_slug = ? AND guid IN (${guidChunk.map(() => '?').join(', ')})`,
+      )
+      .bind(slug, ...guidChunk)
+      .all<ItemRow>();
+    rows.push(...results);
+  }
+  return rows;
 }
 
 export async function getRecentItemTitles(
@@ -295,21 +319,32 @@ export async function publishItems(
       }
     }
 
-    // Fetch all existing items in channel (max_items <= 500) to support exact rolling prune & before snapshots
-    const { results: existingRows } = await db
-      .prepare('SELECT * FROM items WHERE channel_slug = ? ORDER BY published_at DESC, id DESC')
-      .bind(slug)
-      .all<ItemRow>();
-
+    // Existing rows only for batch GUIDs (insert/update/unchanged decisions & before snapshots)
+    const existingRows = await fetchItemsByGuids(
+      db,
+      slug,
+      batchItems.map((item) => item.guid),
+    );
     const existingByGuid = new Map<string, ItemRow>();
-    const postState = new Map<string, { sortId: number; snapshot: ItemSnapshot }>();
-    let maxExistingId = 0;
-
     for (const row of existingRows) {
-      if (row.id > maxExistingId) maxExistingId = row.id;
       existingByGuid.set(row.guid, row);
-      postState.set(row.guid, { sortId: row.id, snapshot: rowToItemSnapshot(row) });
     }
+
+    // Lightweight metadata for the whole channel (max_items <= 500) for exact rolling prune
+    const { results: metaRows } = await db
+      .prepare(
+        'SELECT id, guid, published_at FROM items WHERE channel_slug = ? ORDER BY published_at DESC, id DESC',
+      )
+      .bind(slug)
+      .all<{ id: number; guid: string; published_at: string }>();
+
+    const postMeta = new Map<string, { sortId: number; published_at: string }>();
+    let maxExistingId = 0;
+    for (const row of metaRows) {
+      if (row.id > maxExistingId) maxExistingId = row.id;
+      postMeta.set(row.guid, { sortId: row.id, published_at: row.published_at });
+    }
+    const batchSnapshots = new Map<string, ItemSnapshot>();
 
     const nowDate = new Date();
     const now = nowDate.toISOString();
@@ -422,7 +457,8 @@ export async function publishItems(
           before: beforeSnapshot,
           after: afterSnapshot,
         });
-        postState.set(item.guid, { sortId: existing.id, snapshot: afterSnapshot });
+        postMeta.set(item.guid, { sortId: existing.id, published_at: afterSnapshot.published_at });
+        batchSnapshots.set(item.guid, afterSnapshot);
         updated++;
         resultItems.push({
           guid: item.guid,
@@ -493,7 +529,8 @@ export async function publishItems(
           before: null,
           after: afterSnapshot,
         });
-        postState.set(item.guid, { sortId: nextVirtualId++, snapshot: afterSnapshot });
+        postMeta.set(item.guid, { sortId: nextVirtualId++, published_at: afterSnapshot.published_at });
+        batchSnapshots.set(item.guid, afterSnapshot);
         inserted++;
         resultItems.push({
           guid: item.guid,
@@ -506,16 +543,15 @@ export async function publishItems(
     }
 
     // Determine items to prune beyond channel.max_items (ordered by published_at DESC, id DESC)
-    const ordered = Array.from(postState.values()).sort((a, b) => {
-      if (a.snapshot.published_at !== b.snapshot.published_at) {
-        return a.snapshot.published_at > b.snapshot.published_at ? -1 : 1;
+    const ordered = Array.from(postMeta.entries()).sort(([, a], [, b]) => {
+      if (a.published_at !== b.published_at) {
+        return a.published_at > b.published_at ? -1 : 1;
       }
       return b.sortId - a.sortId;
     });
 
-    const toPrune = ordered.slice(channel.max_items);
-    const pruned = toPrune.length;
-    const prunedGuids = toPrune.map((entry) => entry.snapshot.guid);
+    const prunedGuids = ordered.slice(channel.max_items).map(([guid]) => guid);
+    const pruned = prunedGuids.length;
 
     if (inserted === 0 && updated === 0 && pruned === 0) {
       return {
@@ -532,18 +568,25 @@ export async function publishItems(
       };
     }
 
-    for (const entry of toPrune) {
+    const prunedSnapshots = new Map<string, ItemSnapshot>();
+    const missingPruned: string[] = [];
+    for (const guid of prunedGuids) {
+      const row = existingByGuid.get(guid);
+      const snap = batchSnapshots.get(guid) ?? (row ? rowToItemSnapshot(row) : undefined);
+      if (snap) prunedSnapshots.set(guid, snap);
+      else missingPruned.push(guid);
+    }
+    for (const row of await fetchItemsByGuids(db, slug, missingPruned)) {
+      prunedSnapshots.set(row.guid, rowToItemSnapshot(row));
+    }
+
+    for (const guid of prunedGuids) {
+      const snapshot = prunedSnapshots.get(guid);
+      if (!snapshot) continue;
       stmts.push(
-        db
-          .prepare('DELETE FROM items WHERE channel_slug = ? AND guid = ?')
-          .bind(slug, entry.snapshot.guid),
+        db.prepare('DELETE FROM items WHERE channel_slug = ? AND guid = ?').bind(slug, guid),
       );
-      itemDiffs.push({
-        guid: entry.snapshot.guid,
-        op: 'prune',
-        before: entry.snapshot,
-        after: null,
-      });
+      itemDiffs.push({ guid, op: 'prune', before: snapshot, after: null });
     }
 
     const newVersion = channel.version + 1;
@@ -578,27 +621,7 @@ export async function publishItems(
       buildPruneRevisionsStmt(db, slug),
     );
 
-    let results: D1Result[];
-    try {
-      results = await db.batch(stmts);
-    } catch (err) {
-      if (isOptimisticLockError(err)) {
-        throw new DbError(
-          'CONFLICT',
-          `Channel "${slug}" was modified concurrently. Please retry.`,
-          { channel: slug, expected_version: channel.version },
-        );
-      }
-      throw err;
-    }
-
-    if ((results[channelUpdateIndex]?.meta.changes ?? 0) === 0) {
-      throw new DbError(
-        'CONFLICT',
-        `Channel "${slug}" was modified concurrently. Please retry.`,
-        { channel: slug, expected_version: channel.version },
-      );
-    }
+    await executeOptimisticBatch(db, stmts, slug, channel.version, channelUpdateIndex);
 
     const updatedChannel: Channel = {
       ...channel,
@@ -731,27 +754,7 @@ export async function deleteItems(
       buildPruneRevisionsStmt(db, slug),
     );
 
-    let results: D1Result[];
-    try {
-      results = await db.batch(stmts);
-    } catch (err) {
-      if (isOptimisticLockError(err)) {
-        throw new DbError(
-          'CONFLICT',
-          `Channel "${slug}" was modified concurrently. Please retry.`,
-          { channel: slug, expected_version: channel.version },
-        );
-      }
-      throw err;
-    }
-
-    if ((results[channelUpdateIndex]?.meta.changes ?? 0) === 0) {
-      throw new DbError(
-        'CONFLICT',
-        `Channel "${slug}" was modified concurrently. Please retry.`,
-        { channel: slug, expected_version: channel.version },
-      );
-    }
+    await executeOptimisticBatch(db, stmts, slug, channel.version, channelUpdateIndex);
 
     const updatedChannel: Channel = {
       ...channel,

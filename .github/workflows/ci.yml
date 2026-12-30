@@ -38,3 +38,6 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Verify deploy (dry run)
+        run: pnpm exec wrangler deploy --dry-run

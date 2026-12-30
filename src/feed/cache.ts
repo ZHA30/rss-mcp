@@ -1,7 +1,7 @@
 import type { Channel } from '../db/types';
 
-export function buildEtag(slug: string, version: number): string {
-  return `"rss-${slug}-v${version}"`;
+export function buildEtag(slug: string, format: 'xml' | 'json', version: number): string {
+  return `"rss-${slug}-${format}-v${version}"`;
 }
 
 function stripWeakPrefix(etag: string): string {
@@ -54,7 +54,7 @@ export function buildFeedHeaders(
       : 'application/feed+json; charset=utf-8',
   );
   headers.set('X-Content-Type-Options', 'nosniff');
-  headers.set('ETag', buildEtag(channel.slug, channel.version));
+  headers.set('ETag', buildEtag(channel.slug, format, channel.version));
 
   const lastModDate = new Date(channel.updated_at);
   headers.set(

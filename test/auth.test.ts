@@ -7,10 +7,11 @@ import {
   AUTH_FEED_TOKEN_KEY,
   AUTH_MCP_TOKEN_ENABLED_KEY,
   AUTH_MCP_TOKEN_KEY,
+  extractCookie,
 } from '../src/auth/security';
+import { hexToBytes, timingSafeEqualStrings } from '../src/auth/crypto';
 import {
   bearerAuthMiddleware,
-  timingSafeEqualStrings,
   verifyBearerToken,
   verifyFeedAccess,
 } from '../src/auth/bearer';
@@ -26,6 +27,21 @@ describe('timingSafeEqualStrings', () => {
     expect(await timingSafeEqualStrings('secret-key-123', 'secret-key-124')).toBe(false);
     expect(await timingSafeEqualStrings('short', 'a-much-longer-secret-string')).toBe(false);
     expect(await timingSafeEqualStrings('abc', '')).toBe(false);
+  });
+});
+
+describe('extractCookie & hexToBytes', () => {
+  it('returns null instead of throwing on malformed percent-encoding (URIError)', () => {
+    expect(extractCookie('rss_mcp_session=%E0%A4%A', 'rss_mcp_session')).toBeNull();
+    expect(extractCookie('foo=bar; rss_mcp_session=valid%20value', 'rss_mcp_session')).toBe(
+      'valid value',
+    );
+  });
+
+  it('rejects odd-length or non-hex strings in hexToBytes', () => {
+    expect(() => hexToBytes('abc')).toThrow('INVALID_HEX');
+    expect(() => hexToBytes('zzzz')).toThrow('INVALID_HEX');
+    expect(Array.from(hexToBytes('0aff'))).toEqual([10, 255]);
   });
 });
 

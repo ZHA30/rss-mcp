@@ -597,7 +597,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(xmlRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(xmlRes.headers.get('Referrer-Policy')).toBe('no-referrer');
     const etag = xmlRes.headers.get('ETag');
-    expect(etag).toBe('"rss-ai-news-v3"');
+    expect(etag).toBe('"rss-ai-news-xml-v3"');
     const xmlText = await xmlRes.text();
     expect(xmlText).toContain(`href="${customOrigin}/feed/ai-news.xml"`);
     expect(xmlText).not.toContain(FEED_TOKEN);

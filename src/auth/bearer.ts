@@ -3,25 +3,12 @@ import type { Env } from '../env';
 import { ensureSchema } from '../db/schema';
 import { resolveEffectiveMcpToken } from './security';
 import { verifyOAuthAccessToken } from './oauth';
-
-const encoder = new TextEncoder();
-
-/**
- * Constant-time string comparison using SHA-256 digests + crypto.subtle.timingSafeEqual.
- * Hashing both inputs to fixed 32-byte digests avoids leaking input lengths.
- */
-export async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
-  const [hashA, hashB] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encoder.encode(a)),
-    crypto.subtle.digest('SHA-256', encoder.encode(b)),
-  ]);
-  return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
+import { timingSafeEqualStrings } from './crypto';
 
 /**
  * Extract raw Bearer token from an Authorization header.
  */
-export function extractBearerToken(authHeader: string | undefined): string | null {
+function extractBearerToken(authHeader: string | undefined): string | null {
   if (!authHeader) return null;
   const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
   return match?.[1] ?? null;
@@ -99,6 +86,8 @@ export const bearerAuthMiddleware = createMiddleware<{ Bindings: Env }>(async (c
       await next();
       return;
     }
+    // OAuth-shaped token that failed verification never falls through to the static token.
+    return c.json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': wwwAuth });
   }
 
   // 2. D1-managed MCP Bearer token (when enabled)

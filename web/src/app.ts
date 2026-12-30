@@ -48,6 +48,43 @@ interface RouteState {
   oauthAuthorize?: OAuthAuthorizeParams | null;
 }
 
+function safeStorageGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // storage unavailable (private mode / quota); preference just won't persist
+  }
+}
+
+function emptyGlobalInstructions(): GlobalInstructionsModel {
+  return {
+    configured: false,
+    version: 0,
+    updated_at: null,
+    instructions: null,
+    max_length: MAX_GLOBAL_INSTRUCTIONS,
+  };
+}
+
+function emptySecuritySettings(): SecuritySettingsModel {
+  return {
+    username: '',
+    feed_token: '',
+    feed_token_updated_at: null,
+    mcp_token: '',
+    mcp_token_enabled: false,
+    mcp_token_updated_at: null,
+  };
+}
+
 @customElement('rss-mcp-app')
 export class RssMcpApp extends LitElement {
   readonly i18n = new LocaleController(this);
@@ -97,16 +134,18 @@ export class RssMcpApp extends LitElement {
   private pendingNavAction: (() => void) | null = null;
   private pendingNavCancel: (() => void) | null = null;
   private syncingHash = false;
+  private detailLoadSeq: Record<string, number> = {};
+  private timers = new Set<number>();
 
   constructor() {
     super();
 
-    const savedSeed = localStorage.getItem('rss-mcp-seed-color');
+    const savedSeed = safeStorageGet('rss-mcp-seed-color');
     if (savedSeed && /^#[0-9a-fA-F]{6}$/.test(savedSeed)) {
       this.seedColor = savedSeed;
     }
 
-    const savedTheme = localStorage.getItem('rss-mcp-theme');
+    const savedTheme = safeStorageGet('rss-mcp-theme');
     const prefersDark =
       savedTheme === 'dark' ||
       (!savedTheme && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
@@ -170,14 +209,38 @@ export class RssMcpApp extends LitElement {
   }
 
   private async loadChannelDetail(slug: string) {
+    const seq = (this.detailLoadSeq[slug] = (this.detailLoadSeq[slug] ?? 0) + 1);
     try {
       const detail = await api.getChannelDetail(slug);
+      // Drop stale responses (newer request for same slug, or logged out meanwhile).
+      if (this.detailLoadSeq[slug] !== seq || !this.authenticated) return;
       this.channels = this.channels.map((c) => (c.slug === slug ? detail.channel : c));
       this.revisionsBySlug = { ...this.revisionsBySlug, [slug]: detail.revisions };
       this.itemsBySlug = { ...this.itemsBySlug, [slug]: detail.items };
     } catch (err) {
       this.handleApiError(err);
     }
+  }
+
+  private schedule(fn: () => void, ms: number) {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, ms);
+    this.timers.add(id);
+  }
+
+  private resetSessionState() {
+    this.authenticated = false;
+    this.channels = [];
+    this.oauthGrants = [];
+    this.securitySettings = emptySecuritySettings();
+    this.revisionsBySlug = {};
+    this.itemsBySlug = {};
+    this.detailLoadSeq = {};
+    this.globalInstructions = emptyGlobalInstructions();
+    this.selectedSlug = null;
+    this.oauthAuthorizeParams = null;
   }
 
   private handleApiError(err: unknown) {
@@ -193,6 +256,9 @@ export class RssMcpApp extends LitElement {
     window.removeEventListener('hashchange', this.handleHashChange);
     window.removeEventListener('click', this.handleDocumentClick);
     if (this.snackbarTimer) window.clearTimeout(this.snackbarTimer);
+    this.snackbarTimer = undefined;
+    for (const id of this.timers) window.clearTimeout(id);
+    this.timers.clear();
     super.disconnectedCallback();
   }
 
@@ -966,14 +1032,6 @@ export class RssMcpApp extends LitElement {
       font: var(--md-sys-typescale-label-small);
     }
 
-    .inline-countdown {
-      display: none;
-      margin-top: 2px;
-      font: var(--md-sys-typescale-label-small);
-      color: var(--md-sys-color-error);
-      font-variant-numeric: tabular-nums;
-    }
-
     /* Col 2: Capacity (Circular MD3 Progress + Readout) */
     .col-capacity {
       display: flex;
@@ -1029,11 +1087,6 @@ export class RssMcpApp extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
-    }
-
-    .col-updated.countdown {
-      color: var(--md-sys-color-error);
-      font-weight: 500;
     }
 
     /* Col 4: Write Switch / Archived Badge (Left-aligned with column header) */
@@ -1155,9 +1208,6 @@ export class RssMcpApp extends LitElement {
       .col-updated,
       .head-updated {
         display: none;
-      }
-      .inline-countdown {
-        display: block;
       }
     }
 
@@ -1284,13 +1334,13 @@ export class RssMcpApp extends LitElement {
   private applyTheme(dark: boolean) {
     this.darkTheme = dark;
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-    localStorage.setItem('rss-mcp-theme', dark ? 'dark' : 'light');
+    safeStorageSet('rss-mcp-theme', dark ? 'dark' : 'light');
     applyDynamicTheme(this.seedColor, dark);
   }
 
   private applySeedColor(hex: string) {
     this.seedColor = hex.toLowerCase();
-    localStorage.setItem('rss-mcp-seed-color', this.seedColor);
+    safeStorageSet('rss-mcp-seed-color', this.seedColor);
     applyDynamicTheme(this.seedColor, this.darkTheme);
   }
 
@@ -1335,7 +1385,12 @@ export class RssMcpApp extends LitElement {
       return { section: 'channels', selectedSlug: null, oauthAuthorize: null };
     }
     if (cleaned.startsWith('/channels/')) {
-      const slug = decodeURIComponent(cleaned.slice('/channels/'.length));
+      let slug = '';
+      try {
+        slug = decodeURIComponent(cleaned.slice('/channels/'.length));
+      } catch {
+        return { section: 'channels', selectedSlug: null, oauthAuthorize: null };
+      }
       if (slug) {
         return { section: 'channels', selectedSlug: slug, oauthAuthorize: null };
       }
@@ -1359,7 +1414,7 @@ export class RssMcpApp extends LitElement {
     } else {
       window.location.hash = nextHash;
     }
-    window.setTimeout(() => {
+    this.schedule(() => {
       this.syncingHash = false;
     }, 0);
   }
@@ -1394,7 +1449,7 @@ export class RssMcpApp extends LitElement {
       () => {
         this.syncingHash = true;
         window.history.replaceState(null, '', prevHash);
-        window.setTimeout(() => {
+        this.schedule(() => {
           this.syncingHash = false;
         }, 0);
       },
@@ -1531,6 +1586,7 @@ export class RssMcpApp extends LitElement {
   private async handleCreateChannel(e: CustomEvent<CreateChannelPayload>) {
     try {
       const { channel: created } = await api.createChannel(e.detail);
+      this.createDialog?.close();
       this.channels = [created, ...this.channels];
       this.section = 'channels';
       this.selectedSlug = created.slug;
@@ -1538,6 +1594,7 @@ export class RssMcpApp extends LitElement {
       await this.loadChannelDetail(created.slug);
       this.showSnackbar(t('toast.createdChannel', { title: created.title }));
     } catch (err) {
+      this.createDialog?.setSubmitting(false);
       this.handleApiError(err);
     }
   }
@@ -1560,7 +1617,7 @@ export class RssMcpApp extends LitElement {
     }
   }
 
-  private async setChannelStatusBySlug(slug: string, status: ChannelStatus) {
+  private async setChannelStatusBySlug(slug: string, status: ChannelStatus): Promise<boolean> {
     try {
       const { channel: updated } = await api.setChannelStatus(slug, status);
       this.channels = this.channels.map((c) => (c.slug === slug ? updated : c));
@@ -1574,8 +1631,10 @@ export class RssMcpApp extends LitElement {
             ? t('toast.statusPaused')
             : t('toast.statusArchived'),
       );
+      return true;
     } catch (err) {
       this.handleApiError(err);
+      return false;
     }
   }
 
@@ -1597,8 +1656,11 @@ export class RssMcpApp extends LitElement {
     }
   }
 
-  private handleChannelStatus(e: CustomEvent<{ slug: string; status: ChannelStatus }>) {
-    void this.setChannelStatusBySlug(e.detail.slug, e.detail.status);
+  private handleChannelStatus(
+    e: CustomEvent<{ slug: string; status: ChannelStatus; onSettled?: (ok: boolean) => void }>,
+  ) {
+    const { slug, status, onSettled } = e.detail;
+    void this.setChannelStatusBySlug(slug, status).then((ok) => onSettled?.(ok));
   }
 
   private handleUnarchiveChannel(e: CustomEvent<{ slug: string }>) {
@@ -1606,7 +1668,7 @@ export class RssMcpApp extends LitElement {
   }
 
   private async handleRollbackChannel(
-    e: CustomEvent<{ slug: string; targetVersion: number; targetTag: string }>,
+    e: CustomEvent<{ slug: string; targetVersion: number }>,
   ) {
     const { slug, targetVersion } = e.detail;
     try {
@@ -1709,10 +1771,16 @@ export class RssMcpApp extends LitElement {
   }
 
   private async handleUpdateAccount(
-    e: CustomEvent<{ username: string; currentPassword: string; newPassword?: string }>,
+    e: CustomEvent<{
+      username: string;
+      currentPassword: string;
+      newPassword?: string;
+      onSuccess?: () => void;
+    }>,
   ) {
     try {
-      const res = await api.updateAccount(e.detail);
+      const { onSuccess, ...accountPayload } = e.detail;
+      const res = await api.updateAccount(accountPayload);
       this.securitySettings = {
         ...this.securitySettings,
         username: res.username,
@@ -1720,6 +1788,7 @@ export class RssMcpApp extends LitElement {
       this.showSnackbar(
         e.detail.newPassword ? t('toast.accountPwdUpdated') : t('toast.accountUpdated'),
       );
+      onSuccess?.();
     } catch (err) {
       this.handleApiError(err);
     }
@@ -1811,8 +1880,11 @@ export class RssMcpApp extends LitElement {
       e.preventDefault();
       this.activeSuggestionIdx = (this.activeSuggestionIdx - 1 + items.length) % items.length;
     } else if (e.key === 'Enter' && this.activeSuggestionIdx >= 0) {
-      e.preventDefault();
-      this.applySuggestion(items[this.activeSuggestionIdx]);
+      const selected = items[this.activeSuggestionIdx];
+      if (selected) {
+        e.preventDefault();
+        this.applySuggestion(selected);
+      }
     }
   }
 
@@ -2114,7 +2186,7 @@ export class RssMcpApp extends LitElement {
                       <div class="col-capacity" role="cell">
                         <span class="cap-ring">
                           <md-circular-progress
-                            aria-label="容量 ${ch.item_count} / ${ch.max_items}"
+                            aria-label=${t('channels.capacityAria', { used: ch.item_count, max: ch.max_items })}
                             value=${Math.min(1, ch.item_count / Math.max(1, ch.max_items))}
                           ></md-circular-progress>
                         </span>
@@ -2148,11 +2220,14 @@ export class RssMcpApp extends LitElement {
                                   : t('channels.switchPausedTitle')}
                                 ?selected=${ch.status === 'active'}
                                 @change=${(e: Event) => {
-                                  const selected = (e.target as MdSwitch).selected;
-                                  this.setChannelStatusBySlug(
+                                  const sw = e.target as MdSwitch;
+                                  const selected = sw.selected;
+                                  void this.setChannelStatusBySlug(
                                     ch.slug,
                                     selected ? 'active' : 'paused',
-                                  );
+                                  ).then((ok) => {
+                                    if (!ok) sw.selected = ch.status === 'active';
+                                  });
                                 }}
                               ></md-switch>
                             `}
@@ -2205,7 +2280,7 @@ export class RssMcpApp extends LitElement {
     if (this.authLoading) {
       return html`
         <div style="min-height:100dvh;display:grid;place-items:center;">
-          <md-circular-progress indeterminate aria-label="Loading"></md-circular-progress>
+          <md-circular-progress indeterminate aria-label=${t('common.loading')}></md-circular-progress>
         </div>
       `;
     }
@@ -2292,7 +2367,6 @@ export class RssMcpApp extends LitElement {
         @toggle-mcp-token=${this.handleToggleMcpToken}
         @update-account=${this.handleUpdateAccount}
         @back-to-channels=${() => this.navigateTo('channels', null)}
-        @open-global-instructions=${() => this.navigateTo('global', null)}
       >
         <a class="skip-link" href="#main-content" @click=${this.handleSkipToMain}>
           ${t('common.skipToMain')}
@@ -2374,8 +2448,8 @@ export class RssMcpApp extends LitElement {
                               type="button"
                               class="swatch-btn ${this.seedColor === preset.hex ? 'active' : ''}"
                               style="background: ${preset.hex}"
-                              aria-label=${preset.name}
-                              title=${preset.name}
+                              aria-label=${t(preset.nameKey)}
+                              title=${t(preset.nameKey)}
                               @click=${() => this.applySeedColor(preset.hex)}
                             >
                               ${this.seedColor === preset.hex
@@ -2418,9 +2492,7 @@ export class RssMcpApp extends LitElement {
               @click=${() =>
                 this.runWithDirtyGuard(() => {
                   void api.logout().finally(() => {
-                    this.authenticated = false;
-                    this.channels = [];
-                    this.oauthGrants = [];
+                    this.resetSessionState();
                   });
                 })}
             >
@@ -2440,7 +2512,6 @@ export class RssMcpApp extends LitElement {
                 ? html`
                     <rss-channel-detail-view
                       .channel=${selectedChannel}
-                      .globalInstructions=${this.globalInstructions}
                       .revisions=${this.revisionsBySlug[selectedChannel.slug] ?? []}
                       .items=${this.itemsBySlug[selectedChannel.slug] ?? []}
                     ></rss-channel-detail-view>

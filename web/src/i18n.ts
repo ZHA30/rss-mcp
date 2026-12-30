@@ -102,6 +102,12 @@ const MESSAGES = {
 
     // Theme & Locale controls
     'theme.palette': '主题取色',
+    'theme.presetCobalt': '钴蓝',
+    'theme.presetTeal': '青碧',
+    'theme.presetForest': '森绿',
+    'theme.presetAmber': '琥珀',
+    'theme.presetCoral': '赤陶',
+    'theme.presetSlate': '石板',
     'theme.paletteTitle': '动态取色',
     'theme.customColor': '自定义主题色',
     'theme.toLight': '切换到浅色主题',
@@ -182,7 +188,6 @@ const MESSAGES = {
     'channels.emptyFiltered': '暂无匹配频道',
     'channels.resetFilter': '重置筛选',
     'channels.hiddenArchivedHint': '另有 {count} 个已归档频道匹配当前搜索',
-    'channels.viewArchived': '查看已归档',
     'channels.switchActiveTitle': '已发布，点击转为未发布',
     'channels.switchPausedTitle': '未发布，点击发布',
     'channels.copyRss': '复制 RSS 链接',
@@ -241,6 +246,15 @@ const MESSAGES = {
     'detail.diffRemoved': '移除条目 ({count})',
     'detail.diffRestored': '恢复条目 ({count})',
     'detail.diffEmpty': '无内容差异',
+    'detail.diffReverted': '更新 {count} 条条目',
+    'detail.rollbackPreviewError': '无法加载回滚预览',
+    'detail.instructionsHashTitle': '频道指令指纹',
+    'detail.instructionsQuotaAria': '频道指令字符用量 {used} / {max}',
+    'channels.capacityAria': '容量 {used} / {max}',
+    'common.loading': '加载中',
+    'oauthAuth.errFailed': '授权失败',
+    'oauthAuth.errDeniedFailed': '拒绝授权失败',
+    'oauthAuth.errLoginFailed': '登录失败',
 
     // Global Instructions
     'global.title': '全局指令',
@@ -358,6 +372,12 @@ const MESSAGES = {
 
     // Theme & Locale controls
     'theme.palette': 'Theme Color',
+    'theme.presetCobalt': 'Cobalt',
+    'theme.presetTeal': 'Teal',
+    'theme.presetForest': 'Forest',
+    'theme.presetAmber': 'Amber',
+    'theme.presetCoral': 'Coral',
+    'theme.presetSlate': 'Slate',
     'theme.paletteTitle': 'Dynamic Color',
     'theme.customColor': 'Custom Color',
     'theme.toLight': 'Light Mode',
@@ -438,7 +458,6 @@ const MESSAGES = {
     'channels.emptyFiltered': 'No matching channels',
     'channels.resetFilter': 'Reset Filters',
     'channels.hiddenArchivedHint': '{count} archived channels match this search',
-    'channels.viewArchived': 'View Archived',
     'channels.switchActiveTitle': 'Published — click to pause',
     'channels.switchPausedTitle': 'Paused — click to publish',
     'channels.copyRss': 'Copy RSS URL',
@@ -497,6 +516,15 @@ const MESSAGES = {
     'detail.diffRemoved': 'Removed Items ({count})',
     'detail.diffRestored': 'Restored Items ({count})',
     'detail.diffEmpty': 'No content diff',
+    'detail.diffReverted': 'Reverted {count} item(s)',
+    'detail.rollbackPreviewError': 'Failed to load rollback preview',
+    'detail.instructionsHashTitle': 'Channel instructions hash',
+    'detail.instructionsQuotaAria': 'Channel instructions usage {used} / {max}',
+    'channels.capacityAria': 'Capacity {used} / {max}',
+    'common.loading': 'Loading',
+    'oauthAuth.errFailed': 'Authorization failed',
+    'oauthAuth.errDeniedFailed': 'Failed to deny authorization',
+    'oauthAuth.errLoginFailed': 'Sign in failed',
 
     // Global Instructions
     'global.title': 'Global Instructions',
