@@ -11,6 +11,9 @@
     "crons": ["0 3 * * *"]
   },
   "rules": [{ "type": "Text", "globs": ["**/0001_init.sql"], "fallthrough": true }],
+  "build": {
+    "command": "pnpm run build:web"
+  },
   "assets": {
     "directory": "./web/dist",
     "binding": "ASSETS"

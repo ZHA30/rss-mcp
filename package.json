@@ -8,8 +8,9 @@
   "description": "Headless RSS publishing & hosting MCP server for AI Agents on Cloudflare Workers + D1",
   "scripts": {
     "dev": "wrangler dev",
+    "build": "pnpm run build:web",
     "build:web": "pnpm --dir web build",
-    "deploy": "pnpm run build:web && wrangler deploy",
+    "deploy": "wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply rss-mcp-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply rss-mcp-db --remote",
     "typecheck": "tsc --noEmit",
