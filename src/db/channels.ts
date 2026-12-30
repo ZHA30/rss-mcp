@@ -14,6 +14,17 @@ import { computeNextVersionTag } from './version-tag.js';
 
 export const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
 export const MAX_REVISIONS = 30;
+export const ARCHIVE_RETENTION_DAYS = 7;
+
+export function computePurgeAfter(
+  archivedAt: string | null,
+  retentionDays = ARCHIVE_RETENTION_DAYS,
+): string | null {
+  if (!archivedAt) return null;
+  const parsed = Date.parse(archivedAt);
+  if (Number.isNaN(parsed)) return null;
+  return new Date(parsed + retentionDays * 86_400_000).toISOString();
+}
 
 export type DbErrorCode =
   | 'INVALID_SLUG'
@@ -54,7 +65,6 @@ export interface UpsertChannelInput {
   instructions?: string | null;
   language?: string;
   max_items?: number;
-  is_private?: boolean;
 }
 
 export interface UpsertChannelResult {
@@ -83,7 +93,6 @@ export function channelToMetaSnapshot(channel: Channel): ChannelMetaSnapshot {
     language: channel.language,
     max_items: channel.max_items,
     status: channel.status,
-    is_private: channel.is_private,
   };
 }
 
@@ -289,7 +298,6 @@ export async function requireChannel(db: D1Database, slug: string): Promise<Chan
 const REQUIRED_CREATE_FIELD_SPECS: Record<string, string> = {
   title: 'title (non-empty string, 1-200 chars)',
   description: 'description (non-empty string, 1-1000 chars)',
-  is_private: 'is_private (boolean: true or false)',
   max_items: 'max_items (integer, 1-500)',
   language: 'language (non-empty BCP-47 tag, e.g. "zh-CN", "en-US")',
   tags: 'tags (array of strings, e.g. ["ai", "daily"] or [])',
@@ -400,9 +408,6 @@ export async function upsertChannel(
       if (typeof input.description !== 'string' || input.description.trim().length === 0) {
         missingFields.push('description');
       }
-      if (typeof input.is_private !== 'boolean') {
-        missingFields.push('is_private');
-      }
       if (input.max_items === undefined) {
         missingFields.push('max_items');
       }
@@ -416,7 +421,7 @@ export async function upsertChannel(
         const specs = missingFields.map((field) => REQUIRED_CREATE_FIELD_SPECS[field]).join('; ');
         throw new DbError(
           'INVALID_INPUT',
-          `Creating a new channel requires all 6 configuration fields with no server defaults. Missing: ${specs}.`,
+          `Creating a new channel requires all 5 configuration fields with no server defaults. Missing: ${specs}.`,
           { slug: input.slug, missing_fields: missingFields },
         );
       }
@@ -431,7 +436,6 @@ export async function upsertChannel(
         typeof input.instructions === 'string' ? input.instructions.trim() : null;
       const language = input.language!.trim();
       const max_items = input.max_items!;
-      const is_private = input.is_private!;
       const versionTag = await computeNextVersionTag(db, input.slug, nowDate, undefined, timeZone);
 
       const createdChannel: Channel = {
@@ -446,7 +450,7 @@ export async function upsertChannel(
         language,
         max_items,
         status: 'active',
-        is_private,
+        archived_at: null,
         version: 1,
         version_tag: versionTag,
         last_published_at: null,
@@ -467,7 +471,7 @@ export async function upsertChannel(
             .prepare(
               `INSERT INTO channels (
                 slug, title, description, tags_json, site_url, image_url, ttl, instructions, language,
-                max_items, status, is_private, version, version_tag,
+                max_items, status, archived_at, version, version_tag,
                 last_published_at, created_at, updated_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
@@ -483,7 +487,7 @@ export async function upsertChannel(
               createdChannel.language,
               createdChannel.max_items,
               createdChannel.status,
-              createdChannel.is_private ? 1 : 0,
+              createdChannel.archived_at,
               createdChannel.version,
               createdChannel.version_tag,
               createdChannel.last_published_at,
@@ -551,7 +555,6 @@ export async function upsertChannel(
           : input.instructions.trim();
     const nextLanguage = input.language !== undefined ? input.language.trim() : existing.language;
     const nextMaxItems = input.max_items !== undefined ? input.max_items : existing.max_items;
-    const nextIsPrivate = input.is_private !== undefined ? input.is_private : existing.is_private;
 
     const before: Partial<ChannelMetaSnapshot> = {};
     const after: Partial<ChannelMetaSnapshot> = {};
@@ -601,11 +604,6 @@ export async function upsertChannel(
       before.max_items = existing.max_items;
       after.max_items = nextMaxItems;
       changedFields.push('max_items');
-    }
-    if (nextIsPrivate !== existing.is_private) {
-      before.is_private = existing.is_private;
-      after.is_private = nextIsPrivate;
-      changedFields.push('is_private');
     }
 
     if (changedFields.length === 0) {
@@ -670,7 +668,7 @@ export async function upsertChannel(
           .prepare(
             `UPDATE channels
              SET title = ?, description = ?, tags_json = ?, site_url = ?, image_url = ?, ttl = ?, instructions = ?, language = ?,
-                 max_items = ?, is_private = ?, version = version + 1, version_tag = ?, updated_at = ?
+                 max_items = ?, version = version + 1, version_tag = ?, updated_at = ?
              WHERE slug = ? AND version = ?`,
           )
           .bind(
@@ -683,7 +681,6 @@ export async function upsertChannel(
             nextInstructions,
             nextLanguage,
             nextMaxItems,
-            nextIsPrivate ? 1 : 0,
             newVersionTag,
             now,
             existing.slug,
@@ -736,7 +733,6 @@ export async function upsertChannel(
       instructions: nextInstructions,
       language: nextLanguage,
       max_items: nextMaxItems,
-      is_private: nextIsPrivate,
       version: newVersion,
       version_tag: newVersionTag,
       updated_at: now,
@@ -788,16 +784,18 @@ export async function setChannelStatus(
       },
     };
 
+    const nextArchivedAt = status === 'archived' ? now : null;
+
     let results: D1Result[];
     try {
       results = await db.batch([
         db
           .prepare(
             `UPDATE channels
-             SET status = ?, version = version + 1, version_tag = ?, updated_at = ?
+             SET status = ?, archived_at = ?, version = version + 1, version_tag = ?, updated_at = ?
              WHERE slug = ? AND version = ?`,
           )
-          .bind(status, newVersionTag, now, existing.slug, existing.version),
+          .bind(status, nextArchivedAt, newVersionTag, now, existing.slug, existing.version),
         db
           .prepare(
             `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
@@ -836,6 +834,7 @@ export async function setChannelStatus(
     const updatedChannel: Channel = {
       ...existing,
       status,
+      archived_at: nextArchivedAt,
       version: newVersion,
       version_tag: newVersionTag,
       updated_at: now,
@@ -843,4 +842,65 @@ export async function setChannelStatus(
 
     return { channel: updatedChannel, version: newVersion, version_tag: newVersionTag };
   });
+}
+
+export async function purgeExpiredArchivedChannels(
+  db: D1Database,
+  now = new Date(),
+  retentionDays = ARCHIVE_RETENTION_DAYS,
+): Promise<string[]> {
+  const cutoff = new Date(now.getTime() - retentionDays * 86_400_000).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT slug FROM channels
+       WHERE status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
+       ORDER BY archived_at ASC, slug ASC`,
+    )
+    .bind(cutoff)
+    .all<{ slug: string }>();
+
+  const slugs = results.map((row) => row.slug);
+  if (slugs.length === 0) {
+    return [];
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const slug of slugs) {
+    stmts.push(
+      db
+        .prepare(
+          `DELETE FROM revisions
+           WHERE channel_slug IN (
+             SELECT slug FROM channels
+             WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
+           )`,
+        )
+        .bind(slug, cutoff),
+      db
+        .prepare(
+          `DELETE FROM items
+           WHERE channel_slug IN (
+             SELECT slug FROM channels
+             WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?
+           )`,
+        )
+        .bind(slug, cutoff),
+      db
+        .prepare(
+          `DELETE FROM channels
+           WHERE slug = ? AND status = 'archived' AND archived_at IS NOT NULL AND archived_at <= ?`,
+        )
+        .bind(slug, cutoff),
+    );
+  }
+
+  const batchResults = await db.batch(stmts);
+  const purged: string[] = [];
+  for (let i = 0; i < slugs.length; i++) {
+    const channelDeleteResult = batchResults[i * 3 + 2];
+    if ((channelDeleteResult?.meta.changes ?? 0) > 0) {
+      purged.push(slugs[i]!);
+    }
+  }
+  return purged;
 }

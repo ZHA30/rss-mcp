@@ -3,9 +3,7 @@ import type { Channel, ChannelSummary, ItemSnapshot } from '../src/db/types';
 import {
   buildEtag,
   buildFeedHeaders,
-  getEdgeCacheKey,
   isNotModified,
-  purgeChannelFeedCache,
 } from '../src/feed/cache';
 import { renderJsonFeed } from '../src/feed/json-feed';
 import { renderOpml } from '../src/feed/opml';
@@ -24,7 +22,7 @@ function makeChannel(overrides: Partial<Channel> = {}): Channel {
     language: 'en',
     max_items: 50,
     status: 'active',
-    is_private: false,
+    archived_at: null,
     version: 7,
     version_tag: '2026.04.01.1',
     last_published_at: '2026-04-01T12:00:00.000Z',
@@ -70,7 +68,7 @@ describe('buildFeedUrl', () => {
 
 describe('renderRssXml', () => {
   it('renders valid RSS 2.0 XML with proper escaping, CDATA splitting, and no token leak', () => {
-    const channel = makeChannel({ is_private: true });
+    const channel = makeChannel();
     const items = [
       makeItem(),
       makeItem({
@@ -324,7 +322,7 @@ describe('renderRssXml', () => {
 
 describe('renderJsonFeed', () => {
   it('renders JSON Feed 1.1 structure without token in feed_url', () => {
-    const channel = makeChannel({ is_private: true });
+    const channel = makeChannel();
     const items = [
       makeItem(),
       makeItem({
@@ -448,15 +446,14 @@ describe('renderJsonFeed', () => {
 });
 
 describe('renderOpml', () => {
-  it('renders valid OPML 2.0 with tokenized private URLs, public URLs, and omits htmlUrl when site_url is null', () => {
+  it('renders valid OPML 2.0 with tokenized URLs for all channels and omits htmlUrl when site_url is null', () => {
     const channels: ChannelSummary[] = [
       {
         ...makeChannel({
-          slug: 'public-feed',
-          title: 'Public & <Feed>',
+          slug: 'tech-feed',
+          title: 'Tech & <Feed>',
           description: 'Desc "1"',
           site_url: 'https://public.example.com',
-          is_private: false,
           tags: ['tech'],
         }),
         item_count: 3,
@@ -464,11 +461,10 @@ describe('renderOpml', () => {
       },
       {
         ...makeChannel({
-          slug: 'private-feed',
-          title: 'Private Feed',
+          slug: 'notes-feed',
+          title: 'Notes Feed',
           description: 'Secret notes',
           site_url: null,
-          is_private: true,
           tags: [],
         }),
         item_count: 1,
@@ -482,12 +478,12 @@ describe('renderOpml', () => {
     expect(opml).toContain('<head>');
     expect(opml).toContain('<body>');
     expect(opml).toContain(
-      '<outline type="rss" text="Public &amp; &lt;Feed&gt;" title="Public &amp; &lt;Feed&gt;" description="Desc &quot;1&quot;" xmlUrl="https://worker.example.dev/feed/public-feed.xml" htmlUrl="https://public.example.com" />',
+      '<outline type="rss" text="Tech &amp; &lt;Feed&gt;" title="Tech &amp; &lt;Feed&gt;" description="Desc &quot;1&quot;" xmlUrl="https://worker.example.dev/feed/tech-feed.xml?token=tok_secret%261" htmlUrl="https://public.example.com" />',
     );
     expect(opml).toContain(
-      '<outline type="rss" text="Private Feed" title="Private Feed" description="Secret notes" xmlUrl="https://worker.example.dev/feed/private-feed.xml?token=tok_secret%261" />',
+      '<outline type="rss" text="Notes Feed" title="Notes Feed" description="Secret notes" xmlUrl="https://worker.example.dev/feed/notes-feed.xml?token=tok_secret%261" />',
     );
-    expect(opml).not.toContain('htmlUrl="https://worker.example.dev/feed/private-feed.xml"');
+    expect(opml).not.toContain('htmlUrl="https://worker.example.dev/feed/notes-feed.xml"');
     expect(opml).toContain('</body>');
     expect(opml).toContain('</opml>');
   });
@@ -499,7 +495,6 @@ describe('renderOpml', () => {
         title: 'AI One',
         description: 'First AI',
         site_url: 'https://ai1.example.com',
-        is_private: false,
         tags: ['AI & ML', 'news'],
       }),
       makeChannel({
@@ -507,7 +502,6 @@ describe('renderOpml', () => {
         title: 'AI Two',
         description: 'Second AI',
         site_url: null,
-        is_private: false,
         tags: ['AI & ML'],
       }),
       makeChannel({
@@ -515,7 +509,6 @@ describe('renderOpml', () => {
         title: 'Misc Notes',
         description: 'No tags',
         site_url: null,
-        is_private: false,
         tags: [],
       }),
     ];
@@ -526,14 +519,14 @@ describe('renderOpml', () => {
 
     expect(opml).toContain('    <outline text="AI &amp; ML" title="AI &amp; ML">');
     expect(opml).toContain(
-      '      <outline type="rss" text="AI One" title="AI One" description="First AI" xmlUrl="https://worker.example.dev/feed/ai-1.xml" htmlUrl="https://ai1.example.com" />',
+      '      <outline type="rss" text="AI One" title="AI One" description="First AI" xmlUrl="https://worker.example.dev/feed/ai-1.xml?token=tok" htmlUrl="https://ai1.example.com" />',
     );
     expect(opml).toContain(
-      '      <outline type="rss" text="AI Two" title="AI Two" description="Second AI" xmlUrl="https://worker.example.dev/feed/ai-2.xml" />',
+      '      <outline type="rss" text="AI Two" title="AI Two" description="Second AI" xmlUrl="https://worker.example.dev/feed/ai-2.xml?token=tok" />',
     );
     expect(opml).toContain('    <outline text="Untagged" title="Untagged">');
     expect(opml).toContain(
-      '      <outline type="rss" text="Misc Notes" title="Misc Notes" description="No tags" xmlUrl="https://worker.example.dev/feed/misc.xml" />',
+      '      <outline type="rss" text="Misc Notes" title="Misc Notes" description="No tags" xmlUrl="https://worker.example.dev/feed/misc.xml?token=tok" />',
     );
   });
 });
@@ -615,53 +608,39 @@ describe('cache helpers', () => {
     ).toBe(false);
   });
 
-  it('builds public and private feed headers', () => {
-    const pubChannel = makeChannel({ is_private: false });
-    const pubXml = buildFeedHeaders(pubChannel, 'xml');
-    expect(pubXml.get('Content-Type')).toBe('application/rss+xml; charset=utf-8');
-    expect(pubXml.get('X-Content-Type-Options')).toBe('nosniff');
-    expect(pubXml.get('Cache-Control')).toBe(
-      'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400',
-    );
-    expect(pubXml.get('X-Robots-Tag')).toBeNull();
-    expect(pubXml.get('Referrer-Policy')).toBeNull();
-    expect(pubXml.get('ETag')).toBe('"rss-ai-daily-v7"');
-    expect(pubXml.get('Last-Modified')).toBe('Wed, 01 Apr 2026 12:00:00 GMT');
+  it('builds private feed headers with standard XML and JSON Feed Content-Types', () => {
+    const xmlChannel = makeChannel();
+    const xmlHeaders = buildFeedHeaders(xmlChannel, 'xml');
+    expect(xmlHeaders.get('Content-Type')).toBe('application/xml; charset=utf-8');
+    expect(xmlHeaders.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(xmlHeaders.get('Cache-Control')).toBe('private, no-cache');
+    expect(xmlHeaders.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(xmlHeaders.get('Referrer-Policy')).toBe('no-referrer');
+    expect(xmlHeaders.get('ETag')).toBe('"rss-ai-daily-v7"');
+    expect(xmlHeaders.get('Last-Modified')).toBe('Wed, 01 Apr 2026 12:00:00 GMT');
 
-    const privChannel = makeChannel({
-      is_private: true,
+    const jsonChannel = makeChannel({
       last_published_at: '2026-04-01T12:00:00.000Z',
       updated_at: '2026-04-02T15:30:00.000Z',
     });
-    const privJson = buildFeedHeaders(privChannel, 'json');
-    expect(privJson.get('Content-Type')).toBe(
+    const jsonHeaders = buildFeedHeaders(jsonChannel, 'json');
+    expect(jsonHeaders.get('Content-Type')).toBe(
       'application/feed+json; charset=utf-8',
     );
-    expect(privJson.get('X-Content-Type-Options')).toBe('nosniff');
-    expect(privJson.get('Cache-Control')).toBe('private, no-cache');
-    expect(privJson.get('X-Robots-Tag')).toBe('noindex, nofollow');
-    expect(privJson.get('Referrer-Policy')).toBe('no-referrer');
-    expect(privJson.get('ETag')).toBe('"rss-ai-daily-v7"');
-    expect(privJson.get('Last-Modified')).toBe('Thu, 02 Apr 2026 15:30:00 GMT');
+    expect(jsonHeaders.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(jsonHeaders.get('Cache-Control')).toBe('private, no-cache');
+    expect(jsonHeaders.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(jsonHeaders.get('Referrer-Policy')).toBe('no-referrer');
+    expect(jsonHeaders.get('ETag')).toBe('"rss-ai-daily-v7"');
+    expect(jsonHeaders.get('Last-Modified')).toBe('Thu, 02 Apr 2026 15:30:00 GMT');
     expect(
       isNotModified(
         new Request('https://example.com/feed/ai-daily.json', {
-          headers: { 'If-Modified-Since': privJson.get('Last-Modified')! },
+          headers: { 'If-Modified-Since': jsonHeaders.get('Last-Modified')! },
         }),
-        buildEtag(privChannel.slug, privChannel.version),
-        privChannel.updated_at,
+        buildEtag(jsonChannel.slug, jsonChannel.version),
+        jsonChannel.updated_at,
       ),
     ).toBe(true);
-  });
-
-  it('creates canonical edge cache keys and purges both formats safely', async () => {
-    const xmlKey = getEdgeCacheKey('https://worker.example.dev', 'ai-daily', 'xml');
-    const jsonKey = getEdgeCacheKey('https://worker.example.dev', 'ai-daily', 'json');
-    expect(xmlKey.url).toBe('https://worker.example.dev/feed/ai-daily.xml');
-    expect(jsonKey.url).toBe('https://worker.example.dev/feed/ai-daily.json');
-
-    await expect(
-      purgeChannelFeedCache('https://worker.example.dev', 'ai-daily'),
-    ).resolves.toBeUndefined();
   });
 });

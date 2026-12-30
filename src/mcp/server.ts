@@ -3,6 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Env } from '../env';
 import type { Channel, ChannelSummary, RevisionRecord } from '../db/types';
 import {
+  computePurgeAfter,
   DbError,
   listChannels,
   requireChannel,
@@ -20,7 +21,6 @@ import { listRevisions, rollbackChannel } from '../db/revisions';
 import { resolveGuid } from '../content/guid';
 import { extractSummary, renderMarkdownToSafeHtml, sanitizeHtml } from '../content/markdown';
 import { buildFeedUrl } from '../feed/rss';
-import { purgeChannelFeedCache } from '../feed/cache';
 import {
   deleteItemShape,
   getChannelShape,
@@ -45,14 +45,13 @@ const SERVER_INSTRUCTIONS = [
 ].join('\n');
 
 function getFeedUrls(
-  channel: Pick<Channel, 'slug' | 'is_private'>,
+  channel: Pick<Channel, 'slug'>,
   origin: string,
   feedToken?: string,
 ) {
-  const token = channel.is_private ? feedToken : undefined;
   return {
-    feed_url: buildFeedUrl(origin, channel.slug, 'xml', token),
-    json_feed_url: buildFeedUrl(origin, channel.slug, 'json', token),
+    feed_url: buildFeedUrl(origin, channel.slug, 'xml', feedToken),
+    json_feed_url: buildFeedUrl(origin, channel.slug, 'json', feedToken),
   };
 }
 
@@ -63,6 +62,7 @@ function formatChannelWithUrls<T extends Channel>(
 ) {
   return {
     ...channel,
+    purge_after: computePurgeAfter(channel.archived_at),
     has_instructions: Boolean(channel.instructions),
     ...getFeedUrls(channel, origin, feedToken),
   };
@@ -76,6 +76,7 @@ function formatChannelSummaryWithUrls(
   const { instructions, ...rest } = channel;
   return {
     ...rest,
+    purge_after: computePurgeAfter(channel.archived_at),
     has_instructions: Boolean(instructions),
     ...getFeedUrls(channel, origin, feedToken),
   };
@@ -135,7 +136,6 @@ function handleToolError(err: unknown): CallToolResult {
 export function createMcpServer(
   env: Env,
   origin: string,
-  ctx: Pick<ExecutionContext, 'waitUntil'>,
 ): McpServer {
   const server = new McpServer(
     {
@@ -218,7 +218,7 @@ export function createMcpServer(
     'upsert_channel',
     {
       description:
-        'Create a new RSS channel or patch-update an existing channel. Creating a new channel has NO server defaults and REQUIRES all 6 configuration fields explicitly: title, description, is_private, max_items, language, and tags (site_url, image_url, ttl, and instructions are optional). Confirm any unspecified values with the user before creating. Updating an existing channel uses patch semantics (only channel slug and fields to change are needed).',
+        'Create a new RSS channel or patch-update an existing channel. Creating a new channel has NO server defaults and REQUIRES all 5 configuration fields explicitly: title, description, max_items, language, and tags (site_url, image_url, ttl, and instructions are optional). Confirm any unspecified values with the user before creating. Updating an existing channel uses patch semantics (only channel slug and fields to change are needed).',
       inputSchema: upsertChannelShape,
       annotations: {
         idempotentHint: false,
@@ -232,7 +232,6 @@ export function createMcpServer(
             slug: args.channel,
             title: args.title,
             description: args.description,
-            is_private: args.is_private,
             tags: args.tags,
             max_items: args.max_items,
             site_url: args.site_url,
@@ -243,10 +242,6 @@ export function createMcpServer(
           },
           timeZone,
         );
-
-        if (!result.created) {
-          ctx.waitUntil(purgeChannelFeedCache(origin, result.channel.slug));
-        }
 
         const urls = getFeedUrls(result.channel, origin, feedToken);
         return mcpOk({
@@ -268,7 +263,7 @@ export function createMcpServer(
     'set_channel_status',
     {
       description:
-        "Transition a channel's lifecycle status ('active', 'paused', or 'archived'). Paused channels remain readable but reject publishing; archived channels return 404.",
+        "Transition a channel's lifecycle status ('active', 'paused', or 'archived'). Paused channels remain readable but reject publishing; archived channels return 404 and are automatically permanently deleted after 7 days unless restored.",
       inputSchema: setChannelStatusShape,
       annotations: {
         destructiveHint: true,
@@ -278,10 +273,11 @@ export function createMcpServer(
     async (args) => {
       try {
         const result = await setChannelStatus(env.DB, args.channel, args.status, timeZone);
-        ctx.waitUntil(purgeChannelFeedCache(origin, result.channel.slug));
         return mcpOk({
           channel: result.channel.slug,
           status: result.channel.status,
+          archived_at: result.channel.archived_at,
+          purge_after: computePurgeAfter(result.channel.archived_at),
           version: result.version,
           version_tag: result.version_tag,
         });
@@ -422,10 +418,6 @@ export function createMcpServer(
         }
 
         const result = await publishItems(env.DB, args.channel, preparedItems, timeZone);
-        if (result.inserted > 0 || result.updated > 0 || result.pruned > 0) {
-          ctx.waitUntil(purgeChannelFeedCache(origin, result.channel.slug));
-        }
-
         const urls = getFeedUrls(result.channel, origin, feedToken);
         return mcpOk({
           channel: result.channel.slug,
@@ -466,7 +458,6 @@ export function createMcpServer(
           });
         }
         const result = await deleteItems(env.DB, args.channel, targetGuids, timeZone);
-        ctx.waitUntil(purgeChannelFeedCache(origin, result.channel.slug));
         return mcpOk({
           channel: result.channel.slug,
           version: result.version,
@@ -504,9 +495,6 @@ export function createMcpServer(
           timeZone,
           dryRun,
         );
-        if (!dryRun) {
-          ctx.waitUntil(purgeChannelFeedCache(origin, result.channel.slug));
-        }
         return mcpOk({
           channel: result.channel.slug,
           version: result.version,

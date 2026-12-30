@@ -1,5 +1,4 @@
 import type { Channel } from '../db/types';
-import { buildFeedUrl } from './rss';
 
 export function buildEtag(slug: string, version: number): string {
   return `"rss-${slug}-v${version}"`;
@@ -51,7 +50,7 @@ export function buildFeedHeaders(
   headers.set(
     'Content-Type',
     format === 'xml'
-      ? 'application/rss+xml; charset=utf-8'
+      ? 'application/xml; charset=utf-8'
       : 'application/feed+json; charset=utf-8',
   );
   headers.set('X-Content-Type-Options', 'nosniff');
@@ -65,44 +64,9 @@ export function buildFeedHeaders(
       : lastModDate.toUTCString(),
   );
 
-  if (channel.is_private) {
-    headers.set('Cache-Control', 'private, no-cache');
-    headers.set('X-Robots-Tag', 'noindex, nofollow');
-    headers.set('Referrer-Policy', 'no-referrer');
-  } else {
-    headers.set(
-      'Cache-Control',
-      'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400',
-    );
-  }
+  headers.set('Cache-Control', 'private, no-cache');
+  headers.set('X-Robots-Tag', 'noindex, nofollow');
+  headers.set('Referrer-Policy', 'no-referrer');
 
   return headers;
-}
-
-export function getEdgeCacheKey(
-  origin: string,
-  slug: string,
-  format: 'xml' | 'json',
-): Request {
-  return new Request(buildFeedUrl(origin, slug, format), {
-    method: 'GET',
-  });
-}
-
-export async function purgeChannelFeedCache(
-  origin: string,
-  slug: string,
-): Promise<void> {
-  if (typeof caches === 'undefined') {
-    return;
-  }
-  const defaultCache = (caches as unknown as { default?: Cache }).default;
-  if (!defaultCache) {
-    return;
-  }
-
-  await Promise.all([
-    defaultCache.delete(getEdgeCacheKey(origin, slug, 'xml')),
-    defaultCache.delete(getEdgeCacheKey(origin, slug, 'json')),
-  ]);
 }

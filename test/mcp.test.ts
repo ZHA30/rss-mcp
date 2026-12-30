@@ -175,7 +175,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
   });
 
   it('supports channel creation, resources/read, publishing, item listing, rollback, and status lifecycle', async () => {
-    // 1. Reject creating a channel when any of the 6 required config fields is missing
+    // 1. Reject creating a channel when any of the 5 required config fields is missing
     const missingRequired = await callTool<{
       error: string;
       code?: string;
@@ -188,7 +188,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(missingRequired.isError).toBe(true);
     expect(missingRequired.data.code).toBe('INVALID_INPUT');
     expect(missingRequired.data.missing_fields).toEqual([
-      'is_private',
       'max_items',
       'language',
       'tags',
@@ -202,7 +201,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'ai-news',
       title: 'AI News',
       description: 'Daily AI digest',
-      is_private: false,
       tags: ['ai'],
     });
     expect(missingMaxItemsAndLang.isError).toBe(true);
@@ -217,7 +215,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'ai-news',
       title: 'AI News',
       description: 'Daily AI digest',
-      is_private: false,
       max_items: 50,
       language: 'en-US',
     });
@@ -230,7 +227,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'ai-news',
       title: 'AI News',
       description: 'Daily AI digest',
-      is_private: false,
       max_items: 50,
       language: 'en-US',
       tags: ['ai'],
@@ -238,34 +234,35 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(unsafeSiteUrl.isError).toBe(true);
 
-    // 2. Create public and private channels with all 6 required fields
-    const pubCreate = await callTool<{
+    // 2. Create channels with all 5 required fields (all feeds use FEED_TOKEN)
+    const aiCreate = await callTool<{
       created: boolean;
       version: number;
       version_tag: string;
       feed_url: string;
       json_feed_url: string;
-      channel: { slug: string; version_tag: string; max_items: number; language: string; tags: string[] };
+      channel: { slug: string; version_tag: string; max_items: number; language: string; tags: string[]; archived_at: string | null; purge_after: string | null };
     }>('upsert_channel', {
       channel: 'ai-news',
       title: 'AI News',
       description: 'Daily AI digest',
-      is_private: false,
       max_items: 50,
       language: 'en-US',
       tags: ['ai', 'tech'],
     });
-    expect(pubCreate.isError).toBe(false);
-    expect(pubCreate.data.created).toBe(true);
-    expect(pubCreate.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.1$/);
-    expect(pubCreate.data.channel.version_tag).toBe(pubCreate.data.version_tag);
-    expect(pubCreate.data.channel.max_items).toBe(50);
-    expect(pubCreate.data.channel.language).toBe('en-US');
-    expect(pubCreate.data.channel.tags).toEqual(['ai', 'tech']);
-    expect(pubCreate.data.feed_url).toBe(`${ORIGIN}/feed/ai-news.xml`);
-    expect(pubCreate.data.json_feed_url).toBe(`${ORIGIN}/feed/ai-news.json`);
+    expect(aiCreate.isError).toBe(false);
+    expect(aiCreate.data.created).toBe(true);
+    expect(aiCreate.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.1$/);
+    expect(aiCreate.data.channel.version_tag).toBe(aiCreate.data.version_tag);
+    expect(aiCreate.data.channel.max_items).toBe(50);
+    expect(aiCreate.data.channel.language).toBe('en-US');
+    expect(aiCreate.data.channel.tags).toEqual(['ai', 'tech']);
+    expect(aiCreate.data.channel.archived_at).toBeNull();
+    expect(aiCreate.data.channel.purge_after).toBeNull();
+    expect(aiCreate.data.feed_url).toBe(`${ORIGIN}/feed/ai-news.xml?token=${FEED_TOKEN}`);
+    expect(aiCreate.data.json_feed_url).toBe(`${ORIGIN}/feed/ai-news.json?token=${FEED_TOKEN}`);
 
-    const privCreate = await callTool<{
+    const notesCreate = await callTool<{
       created: boolean;
       feed_url: string;
       json_feed_url: string;
@@ -274,15 +271,14 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'secret-notes',
       title: 'Secret Notes',
       description: 'Private research feed',
-      is_private: true,
       max_items: 30,
       language: 'zh-CN',
       tags: [],
     });
-    expect(privCreate.isError).toBe(false);
-    expect(privCreate.data.channel.tags).toEqual([]);
-    expect(privCreate.data.feed_url).toBe(`${ORIGIN}/feed/secret-notes.xml?token=${FEED_TOKEN}`);
-    expect(privCreate.data.json_feed_url).toBe(
+    expect(notesCreate.isError).toBe(false);
+    expect(notesCreate.data.channel.tags).toEqual([]);
+    expect(notesCreate.data.feed_url).toBe(`${ORIGIN}/feed/secret-notes.xml?token=${FEED_TOKEN}`);
+    expect(notesCreate.data.json_feed_url).toBe(
       `${ORIGIN}/feed/secret-notes.json?token=${FEED_TOKEN}`,
     );
 
@@ -290,7 +286,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     const patchSecret = await callTool<{
       created: boolean;
       version: number;
-      channel: { title: string; description: string; max_items: number; language: string; tags: string[]; is_private: boolean };
+      channel: { title: string; description: string; max_items: number; language: string; tags: string[] };
     }>('upsert_channel', {
       channel: 'secret-notes',
       max_items: 40,
@@ -301,7 +297,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(patchSecret.data.channel.max_items).toBe(40);
     expect(patchSecret.data.channel.title).toBe('Secret Notes');
     expect(patchSecret.data.channel.language).toBe('zh-CN');
-    expect(patchSecret.data.channel.is_private).toBe(true);
 
     // 3. Verify resources/list and resources/read (rss://channels)
     const resList = await mcpRequest<{ resources: Array<{ uri: string }> }>('resources/list');
@@ -473,30 +468,38 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(details.data.recent_items).toHaveLength(2);
     expect(details.data.recent_revisions.length).toBeGreaterThanOrEqual(3);
 
-    // 8. Public feed serving (XML + JSON Feed + HEAD + dynamic origin + 304 ETag)
+    // 8. Authenticated feed serving (XML + JSON Feed + HEAD + dynamic origin + 304 ETag + security headers)
     const customOrigin = 'https://feeds.custom-domain.io';
-    const xmlRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml`);
+    expect((await SELF.fetch(`${customOrigin}/feed/ai-news.xml`)).status).toBe(404);
+    expect((await SELF.fetch(`${customOrigin}/feed/ai-news.json`)).status).toBe(404);
+
+    const xmlRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml?token=${FEED_TOKEN}`);
     expect(xmlRes.status).toBe(200);
+    expect(xmlRes.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
     expect(xmlRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
-    expect(xmlRes.headers.get('Referrer-Policy')).toBeNull();
+    expect(xmlRes.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect(xmlRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(xmlRes.headers.get('Referrer-Policy')).toBe('no-referrer');
     const etag = xmlRes.headers.get('ETag');
     expect(etag).toBe('"rss-ai-news-v3"');
     const xmlText = await xmlRes.text();
     expect(xmlText).toContain(`href="${customOrigin}/feed/ai-news.xml"`);
+    expect(xmlText).not.toContain(FEED_TOKEN);
     expect(xmlText).toContain('First Post (Updated)');
     expect(xmlText).not.toContain('<script>');
 
-    const notModifiedRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml`, {
+    const notModifiedRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml?token=${FEED_TOKEN}`, {
       headers: { 'If-None-Match': etag! },
     });
     expect(notModifiedRes.status).toBe(304);
 
-    const headRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml`, { method: 'HEAD' });
+    const headRes = await SELF.fetch(`${customOrigin}/feed/ai-news.xml?token=${FEED_TOKEN}`, { method: 'HEAD' });
     expect(headRes.status).toBe(200);
     expect(await headRes.text()).toBe('');
 
-    const jsonRes = await SELF.fetch(`${customOrigin}/feed/ai-news.json`);
+    const jsonRes = await SELF.fetch(`${customOrigin}/feed/ai-news.json?token=${FEED_TOKEN}`);
     expect(jsonRes.status).toBe(200);
+    expect(jsonRes.headers.get('Content-Type')).toBe('application/feed+json; charset=utf-8');
     const jsonFeed = (await jsonRes.json()) as {
       version: string;
       feed_url: string;
@@ -506,7 +509,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(jsonFeed.feed_url).toBe(`${customOrigin}/feed/ai-news.json`);
     expect(jsonFeed.items).toHaveLength(2);
 
-    // 9. Private feed auth (404 without/wrong token, 200 with ?token= or Authorization: Bearer + security headers)
+    // 9. Feed auth rejection & Bearer auth (404 without/wrong token, 200 with ?token= or Authorization: Bearer)
     await callTool('publish_items', {
       channel: 'secret-notes',
       items: [{ guid: 's1', title: 'Top Secret', content_md: 'Classified.' }],
@@ -525,6 +528,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
 
     const privQueryOk = await SELF.fetch(`${ORIGIN}/feed/secret-notes.xml?token=${FEED_TOKEN}`);
     expect(privQueryOk.status).toBe(200);
+    expect(privQueryOk.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
     expect(privQueryOk.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(privQueryOk.headers.get('Cache-Control')).toBe('private, no-cache');
     expect(privQueryOk.headers.get('Referrer-Policy')).toBe('no-referrer');
@@ -537,6 +541,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       headers: { Authorization: `Bearer ${FEED_TOKEN}` },
     });
     expect(privBearerOk.status).toBe(200);
+    expect(privBearerOk.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
     expect(privBearerOk.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(privBearerOk.headers.get('Cache-Control')).toBe('private, no-cache');
     expect(privBearerOk.headers.get('Referrer-Policy')).toBe('no-referrer');
@@ -594,17 +599,23 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(pausedPub.isError).toBe(true);
 
-    const pausedFeed = await SELF.fetch(`${ORIGIN}/feed/ai-news.xml`);
+    const pausedFeed = await SELF.fetch(`${ORIGIN}/feed/ai-news.xml?token=${FEED_TOKEN}`);
     expect(pausedFeed.status).toBe(200);
 
-    const archive = await callTool<{ status: string }>('set_channel_status', {
+    const archive = await callTool<{
+      status: string;
+      archived_at: string | null;
+      purge_after: string | null;
+    }>('set_channel_status', {
       channel: 'ai-news',
       status: 'archived',
     });
     expect(archive.isError).toBe(false);
     expect(archive.data.status).toBe('archived');
+    expect(archive.data.archived_at).toBeTruthy();
+    expect(archive.data.purge_after).toBeTruthy();
 
-    const archivedFeed = await SELF.fetch(`${ORIGIN}/feed/ai-news.xml`);
+    const archivedFeed = await SELF.fetch(`${ORIGIN}/feed/ai-news.xml?token=${FEED_TOKEN}`);
     expect(archivedFeed.status).toBe(404);
   });
 
@@ -613,7 +624,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'translated-feed',
       title: 'Translated Feed',
       description: 'Translated RSS items with full RSS 2.0 metadata',
-      is_private: false,
       max_items: 50,
       language: 'zh-CN',
       tags: ['translation'],
@@ -716,8 +726,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(item.image).toBe('https://cdn.example.com/cover.jpg');
 
     // Verify RSS 2.0 XML output
-    const xmlRes = await SELF.fetch(`${ORIGIN}/feed/translated-feed.xml`);
+    const xmlRes = await SELF.fetch(`${ORIGIN}/feed/translated-feed.xml?token=${FEED_TOKEN}`);
     expect(xmlRes.status).toBe(200);
+    expect(xmlRes.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
     const xml = await xmlRes.text();
     expect(xml).toContain('<dc:creator>Translator Bot</dc:creator>');
     expect(xml).toContain('<category>AI</category>');
@@ -732,7 +743,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(xml).toContain('<media:thumbnail url="https://cdn.example.com/cover.jpg" />');
 
     // Verify JSON Feed 1.1 output
-    const jsonRes = await SELF.fetch(`${ORIGIN}/feed/translated-feed.json`);
+    const jsonRes = await SELF.fetch(`${ORIGIN}/feed/translated-feed.json?token=${FEED_TOKEN}`);
     expect(jsonRes.status).toBe(200);
     const jsonFeed = (await jsonRes.json()) as {
       items: Array<{
@@ -784,12 +795,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(afterRb.data.items[0]?.content_md).toBeUndefined();
   });
 
-  it('serves authenticated GET/HEAD /opml.xml with public + tokenized private feeds and excludes archived channels', async () => {
+  it('serves authenticated GET/HEAD /opml.xml with tokenized feeds for all channels and excludes archived channels', async () => {
     await callTool('upsert_channel', {
       channel: 'pub-chan',
-      title: 'Public Channel',
-      description: 'Public desc',
-      is_private: false,
+      title: 'Tech Channel',
+      description: 'Tech desc',
       max_items: 20,
       language: 'en-US',
       tags: ['pub'],
@@ -799,9 +809,8 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     await callTool('upsert_channel', {
       channel: 'priv-chan',
-      title: 'Private Channel',
-      description: 'Private desc',
-      is_private: true,
+      title: 'Notes Channel',
+      description: 'Notes desc',
       max_items: 20,
       language: 'en-US',
       tags: ['priv'],
@@ -810,7 +819,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'paused-chan',
       title: 'Paused Channel',
       description: 'Paused desc',
-      is_private: false,
       max_items: 20,
       language: 'en-US',
       tags: [],
@@ -820,7 +828,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'arch-chan',
       title: 'Archived Channel',
       description: 'Archived desc',
-      is_private: false,
       max_items: 20,
       language: 'en-US',
       tags: [],
@@ -841,7 +848,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     // Valid ?token= -> 200 with security headers and expected outlines
     const queryRes = await SELF.fetch(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
     expect(queryRes.status).toBe(200);
-    expect(queryRes.headers.get('Content-Type')).toBe('text/x-opml; charset=utf-8');
+    expect(queryRes.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
     expect(queryRes.headers.get('Cache-Control')).toBe('private, no-cache');
     expect(queryRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(queryRes.headers.get('Referrer-Policy')).toBe('no-referrer');
@@ -849,11 +856,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
 
     const opml = await queryRes.text();
     expect(opml).toContain('<opml version="2.0">');
-    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/pub-chan.xml"`);
+    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/pub-chan.xml?token=${FEED_TOKEN}"`);
     expect(opml).toContain('htmlUrl="https://pub.example.com"');
     expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/priv-chan.xml?token=${FEED_TOKEN}"`);
     expect(opml).not.toContain(`htmlUrl="${ORIGIN}/feed/priv-chan.xml"`);
-    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/paused-chan.xml"`);
+    expect(opml).toContain(`xmlUrl="${ORIGIN}/feed/paused-chan.xml?token=${FEED_TOKEN}"`);
     expect(opml).not.toContain('arch-chan');
 
     // OPML query params: group_by=tag, status=active, tag=...
@@ -880,22 +887,26 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       headers: { Authorization: `Bearer ${FEED_TOKEN}` },
     });
     expect(bearerRes.status).toBe(200);
-    expect(await bearerRes.text()).toContain('Private Channel');
+    expect(await bearerRes.text()).toContain('Notes Channel');
 
     // HEAD /opml.xml -> 200 empty body with same headers
     const headRes = await SELF.fetch(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`, {
       method: 'HEAD',
     });
     expect(headRes.status).toBe(200);
-    expect(headRes.headers.get('Content-Type')).toBe('text/x-opml; charset=utf-8');
+    expect(headRes.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
     expect(await headRes.text()).toBe('');
 
     // Verify channel <image>, <ttl>, and JSON Feed icon/favicon end-to-end
-    const pubXml = await (await SELF.fetch(`${ORIGIN}/feed/pub-chan.xml`)).text();
+    const pubXml = await (
+      await SELF.fetch(`${ORIGIN}/feed/pub-chan.xml?token=${FEED_TOKEN}`)
+    ).text();
     expect(pubXml).toContain('<url>https://cdn.example.com/pub.png</url>');
     expect(pubXml).toContain('<ttl>120</ttl>');
 
-    const pubJson = (await (await SELF.fetch(`${ORIGIN}/feed/pub-chan.json`)).json()) as {
+    const pubJson = (await (
+      await SELF.fetch(`${ORIGIN}/feed/pub-chan.json?token=${FEED_TOKEN}`)
+    ).json()) as {
       icon?: string;
       favicon?: string;
     };
@@ -908,7 +919,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'batch-cap',
       title: 'Batch Cap',
       description: 'Tests 20-item cap and search',
-      is_private: false,
       max_items: 50,
       language: 'en-US',
       tags: [],
@@ -951,7 +961,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'p1-features',
       title: 'P1 Features',
       description: 'Testing P0/P1 MCP improvements',
-      is_private: false,
       max_items: 10,
       language: 'en-US',
       tags: ['dev'],
@@ -1179,7 +1188,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'guided-feed',
       title: 'Guided Feed',
       description: 'Channel with editorial instructions',
-      is_private: false,
       max_items: 20,
       language: 'en-US',
       tags: ['editorial'],
@@ -1196,7 +1204,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       channel: 'plain-feed',
       title: 'Plain Feed',
       description: 'Channel without editorial instructions',
-      is_private: false,
       max_items: 20,
       language: 'en-US',
       tags: [],

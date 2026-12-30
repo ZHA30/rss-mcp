@@ -14,8 +14,7 @@ CREATE TABLE IF NOT EXISTS channels (
                     CHECK (max_items >= 1 AND max_items <= 500),
   status            TEXT NOT NULL DEFAULT 'active'
                     CHECK (status IN ('active', 'paused', 'archived')),
-  is_private        INTEGER NOT NULL
-                    CHECK (is_private IN (0, 1)),
+  archived_at       TEXT,
   version           INTEGER NOT NULL DEFAULT 1,
   version_tag       TEXT NOT NULL DEFAULT '',
   last_published_at TEXT,

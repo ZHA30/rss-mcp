@@ -7,6 +7,9 @@
   "vars": {
     "TIMEZONE": "UTC"
   },
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  },
   "rules": [{ "type": "Text", "globs": ["**/0001_init.sql"], "fallthrough": true }],
   "d1_databases": [
     {

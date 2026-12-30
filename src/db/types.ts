@@ -51,7 +51,7 @@ export interface ChannelRow {
   language: string;
   max_items: number;
   status: ChannelStatus;
-  is_private: number; // 0 | 1
+  archived_at: string | null;
   version: number;
   version_tag: string;
   last_published_at: string | null;
@@ -71,7 +71,7 @@ export interface Channel {
   language: string;
   max_items: number;
   status: ChannelStatus;
-  is_private: boolean;
+  archived_at: string | null;
   version: number;
   version_tag: string;
   last_published_at: string | null;
@@ -137,7 +137,6 @@ export interface ChannelMetaSnapshot {
   language: string;
   max_items: number;
   status: ChannelStatus;
-  is_private: boolean;
 }
 
 export interface RevisionItemDiff {
@@ -198,7 +197,7 @@ export function rowToChannel(row: ChannelRow): Channel {
     language: row.language,
     max_items: row.max_items,
     status: row.status,
-    is_private: row.is_private === 1,
+    archived_at: row.archived_at ?? null,
     version: row.version,
     version_tag: row.version_tag,
     last_published_at: row.last_published_at,

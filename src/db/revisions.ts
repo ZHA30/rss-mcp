@@ -228,7 +228,6 @@ export async function rollbackChannel(
       if (chBefore.language !== undefined) targetMeta.language = chBefore.language;
       if (chBefore.max_items !== undefined) targetMeta.max_items = chBefore.max_items;
       if (chBefore.status !== undefined) targetMeta.status = chBefore.status;
-      if (chBefore.is_private !== undefined) targetMeta.is_private = chBefore.is_private;
     }
 
     const channelBefore: Partial<ChannelMetaSnapshot> = {};
@@ -284,11 +283,6 @@ export async function rollbackChannel(
       channelBefore.status = currentMeta.status;
       channelAfter.status = targetMeta.status;
       channelFieldsReverted.push('status');
-    }
-    if (targetMeta.is_private !== currentMeta.is_private) {
-      channelBefore.is_private = currentMeta.is_private;
-      channelAfter.is_private = targetMeta.is_private;
-      channelFieldsReverted.push('is_private');
     }
 
     // 2. Compute target item states by replaying inverse item diffs
@@ -479,13 +473,16 @@ export async function rollbackChannel(
 
     const summary = `Rolled back channel from v${channel.version} to v${target}`;
 
+    const nextArchivedAt =
+      targetMeta.status === 'archived' ? (channel.archived_at ?? now) : null;
+
     const channelUpdateIndex = stmts.length;
     stmts.push(
       db
         .prepare(
           `UPDATE channels
            SET title = ?, description = ?, tags_json = ?, site_url = ?, image_url = ?, ttl = ?, instructions = ?, language = ?,
-               max_items = ?, status = ?, is_private = ?,
+               max_items = ?, status = ?, archived_at = ?,
                version = version + 1, version_tag = ?, updated_at = ?
            WHERE slug = ? AND version = ?`,
         )
@@ -500,7 +497,7 @@ export async function rollbackChannel(
           targetMeta.language,
           targetMeta.max_items,
           targetMeta.status,
-          targetMeta.is_private ? 1 : 0,
+          nextArchivedAt,
           newVersionTag,
           now,
           slug,
@@ -549,7 +546,7 @@ export async function rollbackChannel(
       language: targetMeta.language,
       max_items: targetMeta.max_items,
       status: targetMeta.status,
-      is_private: targetMeta.is_private,
+      archived_at: nextArchivedAt,
       version: newVersion,
       version_tag: newVersionTag,
       updated_at: now,

@@ -1,9 +1,13 @@
-import { Hono, type Context } from 'hono';
+import { Hono } from 'hono';
 import { StreamableHTTPTransport } from '@hono/mcp';
 import type { Env } from './env';
 import { bearerAuthMiddleware, verifyFeedAccess } from './auth/bearer';
 import { createMcpServer } from './mcp/server';
-import { getChannel, listChannelsLite } from './db/channels';
+import {
+  getChannel,
+  listChannelsLite,
+  purgeExpiredArchivedChannels,
+} from './db/channels';
 import { listItems } from './db/items';
 import { ensureSchema } from './db/schema';
 import { renderRssXml } from './feed/rss';
@@ -13,26 +17,8 @@ import { FAVICON_SVG, getFaviconIcoBytes } from './feed/favicon';
 import {
   buildEtag,
   buildFeedHeaders,
-  getEdgeCacheKey,
   isNotModified,
 } from './feed/cache';
-
-function getExecutionCtx(c: Context<{ Bindings: Env }>): Pick<ExecutionContext, 'waitUntil'> {
-  try {
-    return c.executionCtx;
-  } catch {
-    return {
-      waitUntil: () => {},
-    };
-  }
-}
-
-function getDefaultCache(): Cache | undefined {
-  if (typeof caches === 'undefined') {
-    return undefined;
-  }
-  return (caches as CacheStorage & { default?: Cache }).default;
-}
 
 export const app = new Hono<{ Bindings: Env }>();
 
@@ -83,8 +69,7 @@ app.on(['GET', 'HEAD'], '/favicon.svg', (c) => {
 app.all('/mcp', bearerAuthMiddleware, async (c) => {
   await ensureSchema(c.env.DB);
   const origin = new URL(c.req.url).origin;
-  const ctx = getExecutionCtx(c);
-  const server = createMcpServer(c.env, origin, ctx);
+  const server = createMcpServer(c.env, origin);
   const transport = new StreamableHTTPTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -106,7 +91,7 @@ app.on(['GET', 'HEAD'], '/opml.xml', async (c) => {
   }
 
   const headers = new Headers({
-    'Content-Type': 'text/x-opml; charset=utf-8',
+    'Content-Type': 'application/xml; charset=utf-8',
     'Cache-Control': 'private, no-cache',
     'X-Robots-Tag': 'noindex, nofollow',
     'Referrer-Policy': 'no-referrer',
@@ -129,11 +114,20 @@ app.on(['GET', 'HEAD'], '/opml.xml', async (c) => {
   return new Response(body, { status: 200, headers });
 });
 
-// RSS 2.0 XML and JSON Feed 1.1 endpoints (GET + HEAD)
+// Authenticated RSS 2.0 XML and JSON Feed 1.1 endpoints (GET + HEAD)
 app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
   const file = c.req.param('file');
   const match = /^([a-z0-9-]+)\.(xml|json)$/.exec(file);
   if (!match) {
+    return c.text('Not Found', 404);
+  }
+
+  const valid = await verifyFeedAccess(
+    c.req.raw,
+    c.req.query('token'),
+    c.env.FEED_TOKEN,
+  );
+  if (!valid) {
     return c.text('Not Found', 404);
   }
 
@@ -148,38 +142,6 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
 
   const origin = new URL(c.req.url).origin;
   const etag = buildEtag(slug, channel.version);
-
-  if (channel.is_private) {
-    const valid = await verifyFeedAccess(
-      c.req.raw,
-      c.req.query('token'),
-      c.env.FEED_TOKEN,
-    );
-    if (!valid) {
-      return c.text('Not Found', 404);
-    }
-  } else {
-    const cache = getDefaultCache();
-    if (cache) {
-      const cacheKey = getEdgeCacheKey(origin, slug, format);
-      const cached = await cache.match(cacheKey);
-      if (cached && cached.headers.get('ETag') === etag) {
-        if (isNotModified(c.req.raw, etag, channel.updated_at)) {
-          return new Response(null, {
-            status: 304,
-            headers: buildFeedHeaders(channel, format),
-          });
-        }
-        if (c.req.method === 'HEAD') {
-          return new Response(null, {
-            status: 200,
-            headers: cached.headers,
-          });
-        }
-        return cached;
-      }
-    }
-  }
 
   // Check conditional request headers BEFORE querying items
   if (isNotModified(c.req.raw, etag, channel.updated_at)) {
@@ -200,24 +162,21 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
       : renderJsonFeed(channel, items, origin);
 
   const headers = buildFeedHeaders(channel, format);
-  const fullResponse = new Response(body, { status: 200, headers });
-  const isHead = c.req.method === 'HEAD';
-
-  if (!channel.is_private) {
-    const cache = getDefaultCache();
-    if (cache) {
-      const cacheKey = getEdgeCacheKey(origin, slug, format);
-      getExecutionCtx(c).waitUntil(
-        cache.put(cacheKey, isHead ? fullResponse : fullResponse.clone()),
-      );
-    }
-  }
-
-  if (isHead) {
+  if (c.req.method === 'HEAD') {
     return new Response(null, { status: 200, headers });
   }
 
-  return fullResponse;
+  return new Response(body, { status: 200, headers });
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    _ctx: ExecutionContext,
+  ): Promise<void> {
+    await ensureSchema(env.DB);
+    await purgeExpiredArchivedChannels(env.DB);
+  },
+};

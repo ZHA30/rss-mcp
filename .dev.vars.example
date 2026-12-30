@@ -1,4 +1,4 @@
 # Local development secrets (copy to .dev.vars and replace with your own random tokens)
 MCP_TOKEN=change-me-to-a-32-byte-random-hex-token
-# Shared token for accessing all private RSS/JSON feeds (optional if you only use public channels)
+# Shared token required to access all RSS/JSON feeds and OPML export
 FEED_TOKEN=change-me-to-another-32-byte-random-hex-token

@@ -2,16 +2,20 @@ import './apply-migrations';
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  ARCHIVE_RETENTION_DAYS,
+  computePurgeAfter,
   DbError,
   getChannel,
   listActiveSlugs,
   listChannels,
   listChannelsLite,
+  purgeExpiredArchivedChannels,
   setChannelStatus,
   SLUG_REGEX,
   upsertChannel,
   withOptimisticRetry,
 } from '../src/db/channels.js';
+import worker from '../src/index.js';
 import {
   deleteItem,
   deleteItems,
@@ -76,8 +80,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(SLUG_REGEX.test('a'.repeat(65))).toBe(false);
     });
 
-    it('requires all 6 config fields (title, description, is_private, max_items, language, tags) with no defaults when creating a channel', async () => {
-      // Missing is_private, max_items, language, tags
+    it('requires all 5 config fields (title, description, max_items, language, tags) with no defaults when creating a channel', async () => {
+      // Missing max_items, language, tags
       await expect(
         upsertChannel(env.DB, {
           slug: 'tech-news',
@@ -89,7 +93,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         code: 'INVALID_INPUT',
         details: {
           slug: 'tech-news',
-          missing_fields: ['is_private', 'max_items', 'language', 'tags'],
+          missing_fields: ['max_items', 'language', 'tags'],
         },
       });
 
@@ -99,7 +103,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'tech-news',
           title: 'Tech News',
           description: 'Daily tech digest',
-          is_private: false,
           language: 'en-US',
           tags: ['tech'],
         }),
@@ -117,7 +120,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'tech-news',
           title: 'Tech News',
           description: 'Daily tech digest',
-          is_private: false,
           max_items: 100,
           tags: ['tech'],
         }),
@@ -135,7 +137,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'tech-news',
           title: 'Tech News',
           description: 'Daily tech digest',
-          is_private: false,
           max_items: 100,
           language: 'en-US',
         }),
@@ -153,7 +154,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'BAD_SLUG',
           title: 'Bad',
           description: 'Bad',
-          is_private: false,
           max_items: 50,
           language: 'zh-CN',
           tags: [],
@@ -165,7 +165,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Tech News',
         description: 'Daily tech digest',
         tags: ['ai', 'tech'],
-        is_private: true,
         max_items: 80,
         language: 'en-US',
       });
@@ -173,7 +172,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(created.created).toBe(true);
       expect(created.version).toBe(1);
       expect(created.channel.status).toBe('active');
-      expect(created.channel.is_private).toBe(true);
+      expect(created.channel.archived_at).toBeNull();
       expect(created.channel.max_items).toBe(80);
       expect(created.channel.language).toBe('en-US');
       expect(created.channel.tags).toEqual(['ai', 'tech']);
@@ -184,7 +183,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'no-tags-chan',
         title: 'No Tags',
         description: 'Channel with empty tags',
-        is_private: false,
         max_items: 25,
         language: 'zh-CN',
         tags: [],
@@ -205,7 +203,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         description: 'Original Desc',
         tags: ['news'],
         site_url: 'https://example.com',
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
       });
@@ -227,7 +224,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(patched.channel.description).toBe('Original Desc');
       expect(patched.channel.tags).toEqual(['news']);
       expect(patched.channel.site_url).toBe('https://example.com');
-      expect(patched.channel.is_private).toBe(false);
 
       const revs = await listRevisions(env.DB, 'digest');
       expect(revs[0]?.action).toBe('update_channel');
@@ -245,7 +241,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Channel A',
         description: 'Desc A',
         tags: ['ai', 'daily'],
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
       });
@@ -254,7 +249,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Channel B',
         description: 'Desc B',
         tags: ['finance'],
-        is_private: true,
         max_items: 50,
         language: 'zh-CN',
       });
@@ -263,7 +257,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Channel C',
         description: 'Desc C',
         tags: ['ai'],
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
       });
@@ -338,7 +331,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'guarded',
         title: 'Guarded',
         description: 'Desc',
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
         tags: [],
@@ -398,7 +390,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'real-chan',
         title: 'Real',
         description: 'Real desc',
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
         tags: [],
@@ -423,7 +414,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'idempotent',
         title: 'Idempotent',
         description: 'Desc',
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
         tags: [],
@@ -484,7 +474,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Small Window',
         description: 'Keeps only 3 items',
         max_items: 3,
-        is_private: false,
         language: 'zh-CN',
         tags: [],
       });
@@ -526,7 +515,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'noop-test',
         title: 'No-op Test',
         description: 'Tests unchanged optimization',
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
         tags: [],
@@ -587,7 +575,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         description: 'Desc v1',
         tags: ['v1'],
         max_items: 2,
-        is_private: false,
         language: 'zh-CN',
       });
 
@@ -667,7 +654,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'many-revs',
         title: 'Title 1',
         description: 'Desc',
-        is_private: false,
         max_items: 50,
         language: 'zh-CN',
         tags: [],
@@ -720,7 +706,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'calver-chan',
           title: 'CalVer Channel',
           description: 'Testing dual-track tags',
-          is_private: false,
           max_items: 50,
           language: 'zh-CN',
           tags: [],
@@ -789,7 +774,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'tag-rb',
           title: 'Title V1',
           description: 'Desc V1',
-          is_private: false,
           max_items: 50,
           language: 'zh-CN',
           tags: [],
@@ -853,7 +837,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'rss2-chan',
         title: 'RSS2 Channel',
         description: 'Testing full RSS 2.0 item fields',
-        is_private: false,
         max_items: 50,
         language: 'en-US',
         tags: ['rss'],
@@ -982,7 +965,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'search-chan',
         title: 'Search Channel',
         description: 'Testing keyword search',
-        is_private: false,
         max_items: 50,
         language: 'en-US',
         tags: [],
@@ -1032,7 +1014,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'meta-chan',
           title: 'Meta Channel',
           description: 'Desc',
-          is_private: false,
           max_items: 50,
           language: 'en-US',
           tags: [],
@@ -1045,7 +1026,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'meta-chan',
           title: 'Meta Channel',
           description: 'Desc',
-          is_private: false,
           max_items: 50,
           language: 'en-US',
           tags: [],
@@ -1058,7 +1038,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'meta-chan',
           title: 'Meta Channel',
           description: 'Desc',
-          is_private: false,
           max_items: 50,
           language: 'en-US',
           tags: [],
@@ -1071,7 +1050,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'meta-chan',
         title: 'Meta Channel',
         description: 'Desc',
-        is_private: false,
         max_items: 50,
         language: 'en-US',
         tags: [],
@@ -1140,7 +1118,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           title: 'P0-4 Channel',
           description: 'Desc',
           site_url: 'javascript:alert(1)',
-          is_private: false,
           max_items: 5,
           language: 'en-US',
           tags: ['ops'],
@@ -1153,7 +1130,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           title: 'P0-4 Channel',
           description: 'Desc',
           site_url: 'not-a-url',
-          is_private: false,
           max_items: 5,
           language: 'en-US',
           tags: ['ops'],
@@ -1166,7 +1142,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'P0-4 Channel',
         description: 'Desc',
         site_url: 'https://example.com/blog',
-        is_private: false,
         max_items: 5,
         language: 'en-US',
         tags: ['ops'],
@@ -1240,7 +1215,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Lite A',
         description: 'Desc A',
         tags: ['ai', 'daily'],
-        is_private: false,
         max_items: 50,
         language: 'en-US',
       });
@@ -1249,7 +1223,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Lite B',
         description: 'Desc B',
         tags: ['finance'],
-        is_private: true,
         max_items: 50,
         language: 'en-US',
       });
@@ -1258,7 +1231,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Lite C',
         description: 'Desc C',
         tags: ['ai'],
-        is_private: false,
         max_items: 50,
         language: 'en-US',
       });
@@ -1306,7 +1278,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         title: 'Title v1',
         description: 'Desc v1',
         tags: ['v1'],
-        is_private: false,
         max_items: 50,
         language: 'en-US',
       });
@@ -1369,7 +1340,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'p12-chan',
         title: 'P1-2 Channel',
         description: 'Testing since/meta and batch delete',
-        is_private: false,
         max_items: 50,
         language: 'en-US',
         tags: [],
@@ -1470,7 +1440,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'inst-chan',
           title: 'Instructions Channel',
           description: 'Tests channel instructions',
-          is_private: false,
           max_items: 20,
           language: 'en-US',
           tags: ['editorial'],
@@ -1483,7 +1452,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           slug: 'inst-chan',
           title: 'Instructions Channel',
           description: 'Tests channel instructions',
-          is_private: false,
           max_items: 20,
           language: 'en-US',
           tags: ['editorial'],
@@ -1496,7 +1464,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'inst-chan',
         title: 'Instructions Channel',
         description: 'Tests channel instructions',
-        is_private: false,
         max_items: 20,
         language: 'en-US',
         tags: ['editorial'],
@@ -1559,7 +1526,6 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'podcast-chan',
         title: 'Podcast Channel',
         description: 'Audio and video episodes',
-        is_private: false,
         max_items: 50,
         language: 'en-US',
         tags: ['podcast'],
@@ -1618,6 +1584,115 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(rb.items_reverted).toBe(1);
       const listed3 = await listItems(env.DB, 'podcast-chan');
       expect(listed3[0]?.enclosure?.duration).toBe(1200);
+    });
+  });
+
+  describe('archived channel 7-day auto-purge', () => {
+    it('tracks archived_at on archive/restore and purges only channels archived >= 7 days ago', async () => {
+      await upsertChannel(env.DB, {
+        slug: 'old-archived',
+        title: 'Old Archived',
+        description: 'Should be purged',
+        max_items: 20,
+        language: 'en-US',
+        tags: ['old'],
+      });
+      await publishItems(env.DB, 'old-archived', [
+        makeItem('old-1', 'Old Item', '2026-12-01T00:00:00.000Z'),
+      ]);
+      const archivedOld = await setChannelStatus(env.DB, 'old-archived', 'archived');
+      expect(archivedOld.channel.archived_at).toBeTruthy();
+      expect(computePurgeAfter(archivedOld.channel.archived_at)).toBe(
+        new Date(
+          Date.parse(archivedOld.channel.archived_at!) + ARCHIVE_RETENTION_DAYS * 86_400_000,
+        ).toISOString(),
+      );
+
+      // Set archived_at to 8 days before reference now
+      const refNow = new Date('2026-12-30T03:00:00.000Z');
+      const eightDaysAgo = new Date(refNow.getTime() - 8 * 86_400_000).toISOString();
+      const threeDaysAgo = new Date(refNow.getTime() - 3 * 86_400_000).toISOString();
+
+      await env.DB.prepare('UPDATE channels SET archived_at = ? WHERE slug = ?')
+        .bind(eightDaysAgo, 'old-archived')
+        .run();
+
+      // Recent archived channel (3 days ago -> must be kept)
+      await upsertChannel(env.DB, {
+        slug: 'recent-archived',
+        title: 'Recent Archived',
+        description: 'Still in 7-day grace period',
+        max_items: 20,
+        language: 'en-US',
+        tags: [],
+      });
+      await setChannelStatus(env.DB, 'recent-archived', 'archived');
+      await env.DB.prepare('UPDATE channels SET archived_at = ? WHERE slug = ?')
+        .bind(threeDaysAgo, 'recent-archived')
+        .run();
+
+      // Restored channel (archived then restored -> archived_at cleared -> must be kept)
+      await upsertChannel(env.DB, {
+        slug: 'restored-chan',
+        title: 'Restored',
+        description: 'Unarchived before deadline',
+        max_items: 20,
+        language: 'en-US',
+        tags: [],
+      });
+      const tmpArch = await setChannelStatus(env.DB, 'restored-chan', 'archived');
+      expect(tmpArch.channel.archived_at).toBeTruthy();
+      const restored = await setChannelStatus(env.DB, 'restored-chan', 'active');
+      expect(restored.channel.archived_at).toBeNull();
+      expect(computePurgeAfter(restored.channel.archived_at)).toBeNull();
+
+      // Run purge
+      const purged = await purgeExpiredArchivedChannels(env.DB, refNow);
+      expect(purged).toEqual(['old-archived']);
+
+      // old-archived channel, items, and revisions are completely gone
+      expect(await getChannel(env.DB, 'old-archived')).toBeNull();
+      expect(await listItems(env.DB, 'old-archived')).toEqual([]);
+      expect(await listRevisions(env.DB, 'old-archived')).toEqual([]);
+
+      // recent-archived and restored-chan remain intact
+      expect((await getChannel(env.DB, 'recent-archived'))?.status).toBe('archived');
+      expect((await getChannel(env.DB, 'restored-chan'))?.status).toBe('active');
+
+      // Freed slug can be reused cleanly
+      const recreated = await upsertChannel(env.DB, {
+        slug: 'old-archived',
+        title: 'Recreated',
+        description: 'Fresh start',
+        max_items: 10,
+        language: 'zh-CN',
+        tags: [],
+      });
+      expect(recreated.created).toBe(true);
+      expect(recreated.version).toBe(1);
+    });
+
+    it('scheduled handler purges expired archived channels', async () => {
+      await upsertChannel(env.DB, {
+        slug: 'cron-expired',
+        title: 'Cron Expired',
+        description: 'Old archived channel',
+        max_items: 10,
+        language: 'en-US',
+        tags: [],
+      });
+      await setChannelStatus(env.DB, 'cron-expired', 'archived');
+      await env.DB.prepare('UPDATE channels SET archived_at = ? WHERE slug = ?')
+        .bind('2020-01-01T00:00:00.000Z', 'cron-expired')
+        .run();
+
+      await worker.scheduled(
+        {} as ScheduledController,
+        env,
+        { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext,
+      );
+
+      expect(await getChannel(env.DB, 'cron-expired')).toBeNull();
     });
   });
 });

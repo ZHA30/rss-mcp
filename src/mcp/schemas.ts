@@ -55,10 +55,6 @@ export const upsertChannelShape = {
     .max(1000)
     .optional()
     .describe('Channel description (non-empty string, 1-1000 chars). Required when creating a new channel; optional on patch update.'),
-  is_private: z
-    .boolean()
-    .optional()
-    .describe('Channel visibility boolean (true = requires ?token= or Bearer FEED_TOKEN; false = public). Required when creating a new channel; optional on patch update.'),
   tags: z
     .array(z.string().trim().min(1).max(64))
     .max(20)
@@ -296,7 +292,7 @@ export const rollbackChannelShape = {
     .boolean()
     .optional()
     .describe(
-      'When true, preview rollback impact without mutating the database or purging edge cache (default false).',
+      'When true, preview rollback impact without mutating the database (default false).',
     ),
 };
 export const rollbackChannelSchema = z.object(rollbackChannelShape);

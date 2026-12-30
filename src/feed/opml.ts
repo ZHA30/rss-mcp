@@ -3,7 +3,7 @@ import { buildFeedUrl, escapeXml } from './rss';
 
 type OpmlChannel = Pick<
   Channel,
-  'slug' | 'title' | 'description' | 'site_url' | 'is_private' | 'tags'
+  'slug' | 'title' | 'description' | 'site_url' | 'tags'
 >;
 
 function formatChannelOutline(
@@ -12,10 +12,7 @@ function formatChannelOutline(
   feedToken: string,
   indent: string,
 ): string {
-  const publicXmlUrl = buildFeedUrl(origin, channel.slug, 'xml');
-  const xmlUrl = channel.is_private
-    ? buildFeedUrl(origin, channel.slug, 'xml', feedToken)
-    : publicXmlUrl;
+  const xmlUrl = buildFeedUrl(origin, channel.slug, 'xml', feedToken);
   const siteUrl = channel.site_url?.trim();
   const htmlUrlAttr = siteUrl ? ` htmlUrl="${escapeXml(siteUrl)}"` : '';
 
