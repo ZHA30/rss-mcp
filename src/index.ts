@@ -18,7 +18,6 @@ import { renderJsonFeed } from './feed/json-feed';
 import { renderOpml } from './feed/opml';
 import { FAVICON_SVG, getFaviconIcoBytes } from './feed/favicon';
 import {
-  buildEtag,
   buildFeedHeaders,
   isNotModified,
 } from './feed/cache';
@@ -146,17 +145,17 @@ app.on(['GET', 'HEAD'], '/feed/:file', async (c) => {
   }
 
   const origin = new URL(c.req.url).origin;
-  const etag = buildEtag(slug, format, channel.version);
+  const headers = buildFeedHeaders(channel, format);
+  const etag = headers.get('ETag')!;
 
   // Check conditional request headers BEFORE querying items
   if (isNotModified(c.req.raw, etag, channel.updated_at)) {
     return new Response(null, {
       status: 304,
-      headers: buildFeedHeaders(channel, format),
+      headers,
     });
   }
 
-  const headers = buildFeedHeaders(channel, format);
   if (c.req.method === 'HEAD') {
     return new Response(null, { status: 200, headers });
   }

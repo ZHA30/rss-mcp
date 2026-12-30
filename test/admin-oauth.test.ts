@@ -1,5 +1,6 @@
 import { SELF, env } from 'cloudflare:test';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../src/index';
 import { ensureSchema, resetSchemaCache } from '../src/db/schema';
 import { purgeExpiredOAuthRecords } from '../src/auth/oauth';
 
@@ -580,5 +581,130 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
       'SELECT client_id FROM oauth_clients ORDER BY client_id',
     ).all<{ client_id: string }>();
     expect(results.map((r) => r.client_id)).toEqual(['dcr_active_old', 'dcr_recent']);
+  });
+
+  it('requires explicit code_challenge_method="S256" in /api/oauth/authorize/decision', async () => {
+    const setupRes = await SELF.fetch(`${BASE}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'password123' }),
+    });
+    const cookie = extractSessionCookie(setupRes);
+
+    const regRes = await SELF.fetch(`${BASE}/oauth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'PKCE Test Client',
+        redirect_uris: ['https://client.example/callback'],
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { client_id } = (await regRes.json()) as { client_id: string };
+    const challenge = await pkceChallenge('a'.repeat(43));
+
+    // Omitting code_challenge_method must be rejected (no silent default to S256)
+    const missingMethodRes = await SELF.fetch(`${BASE}/api/oauth/authorize/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+      body: JSON.stringify({
+        decision: 'approve',
+        client_id,
+        redirect_uri: 'https://client.example/callback',
+        scope: 'mcp',
+        code_challenge: challenge,
+      }),
+    });
+    expect(missingMethodRes.status).toBe(400);
+
+    // Explicit S256 succeeds
+    const explicitS256Res = await SELF.fetch(`${BASE}/api/oauth/authorize/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+      body: JSON.stringify({
+        decision: 'approve',
+        client_id,
+        redirect_uri: 'https://client.example/callback',
+        scope: 'mcp',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+      }),
+    });
+    expect(explicitS256Res.status).toBe(200);
+  });
+
+  it('sanitizes unexpected runtime errors to 500 INTERNAL_ERROR in admin auth/security routes', async () => {
+    const setupRes = await SELF.fetch(`${BASE}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'password123' }),
+    });
+    const cookie = extractSessionCookie(setupRes);
+
+    // Known business errors still return 400/401/403
+    const badTokenRes = await SELF.fetch(`${BASE}/api/admin/security/feed-token`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+      body: JSON.stringify({ token: 'short' }),
+    });
+    expect(badTokenRes.status).toBe(400);
+    expect(await badTokenRes.json()).toEqual({ error: 'INVALID_TOKEN', code: 'INVALID_TOKEN' });
+
+    // Unexpected DB error during write is logged and sanitized to 500 INTERNAL_ERROR
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const failingDb = {
+        prepare(sql: string) {
+          if (sql.includes('INSERT INTO settings') || sql.includes('UPDATE settings')) {
+            return {
+              bind() {
+                return {
+                  run: () => Promise.reject(new Error('D1_ERROR: sensitive internal detail')),
+                };
+              },
+            };
+          }
+          return env.DB.prepare(sql);
+        },
+        batch: env.DB.batch.bind(env.DB),
+        exec: env.DB.exec.bind(env.DB),
+        dump: env.DB.dump.bind(env.DB),
+      } as unknown as D1Database;
+
+      const feedTokenErrRes = await app.fetch(
+        new Request(`${BASE}/api/admin/security/feed-token`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+          body: JSON.stringify({ token: 'valid-feed-token-123456' }),
+        }),
+        { ...env, DB: failingDb },
+      );
+      expect(feedTokenErrRes.status).toBe(500);
+      expect(await feedTokenErrRes.json()).toEqual({
+        error: 'Internal server error',
+        code: 'INTERNAL_ERROR',
+      });
+
+      const accountErrRes = await app.fetch(
+        new Request(`${BASE}/api/admin/security/account`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+          body: JSON.stringify({
+            username: 'admin2',
+            currentPassword: 'password123',
+          }),
+        }),
+        { ...env, DB: failingDb },
+      );
+      expect(accountErrRes.status).toBe(500);
+      expect(await accountErrRes.json()).toEqual({
+        error: 'Internal server error',
+        code: 'INTERNAL_ERROR',
+      });
+
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

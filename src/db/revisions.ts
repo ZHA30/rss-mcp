@@ -375,7 +375,13 @@ export async function rollbackChannel(
 
       if (current !== null && targetSnap === null) {
         stmts.push(
-          db.prepare('DELETE FROM items WHERE channel_slug = ? AND guid = ?').bind(slug, guid),
+          db
+            .prepare(
+              `DELETE FROM items
+               WHERE channel_slug = ? AND guid = ?
+                 AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+            )
+            .bind(slug, guid, slug, channel.version),
         );
         rollbackItemDiffs.push({
           guid,
@@ -394,7 +400,8 @@ export async function rollbackChannel(
                 content_format, content_md, content_html,
                 categories_json, comments, enclosure_json, source_json, image,
                 published_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+              WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
             )
             .bind(
               slug,
@@ -415,6 +422,8 @@ export async function rollbackChannel(
               targetSnap.published_at,
               targetSnap.created_at,
               targetSnap.updated_at,
+              slug,
+              channel.version,
             ),
         );
         rollbackItemDiffs.push({
@@ -434,7 +443,8 @@ export async function rollbackChannel(
                    content_format = ?, content_md = ?, content_html = ?,
                    categories_json = ?, comments = ?, enclosure_json = ?, source_json = ?, image = ?,
                    published_at = ?, created_at = ?, updated_at = ?
-               WHERE channel_slug = ? AND guid = ?`,
+               WHERE channel_slug = ? AND guid = ?
+                 AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
             )
             .bind(
               targetSnap.guid_is_permalink ? 1 : 0,
@@ -455,6 +465,8 @@ export async function rollbackChannel(
               targetSnap.updated_at,
               slug,
               guid,
+              slug,
+              channel.version,
             ),
         );
         rollbackItemDiffs.push({

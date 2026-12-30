@@ -248,13 +248,15 @@ const MESSAGES = {
     'detail.diffEmpty': '无内容差异',
     'detail.diffReverted': '更新 {count} 条条目',
     'detail.rollbackPreviewError': '无法加载回滚预览',
+    'detail.retryPreview': '重试',
+    'detail.expandSummary': '展开摘要',
+    'detail.collapseSummary': '收起摘要',
     'detail.instructionsHashTitle': '频道指令指纹',
     'detail.instructionsQuotaAria': '频道指令字符用量 {used} / {max}',
     'channels.capacityAria': '容量 {used} / {max}',
     'common.loading': '加载中',
     'oauthAuth.errFailed': '授权失败',
     'oauthAuth.errDeniedFailed': '拒绝授权失败',
-    'oauthAuth.errLoginFailed': '登录失败',
 
     // Global Instructions
     'global.title': '全局指令',
@@ -388,7 +390,7 @@ const MESSAGES = {
 
     // Navigation & Page titles
     'nav.channels': 'Channels',
-    'nav.instructions': 'Rules',
+    'nav.instructions': 'Instructions',
     'nav.security': 'Security',
     'nav.aria': 'Primary Navigation',
     'title.login': 'Sign In — RSS MCP',
@@ -518,13 +520,15 @@ const MESSAGES = {
     'detail.diffEmpty': 'No content diff',
     'detail.diffReverted': 'Reverted {count} item(s)',
     'detail.rollbackPreviewError': 'Failed to load rollback preview',
+    'detail.retryPreview': 'Retry',
+    'detail.expandSummary': 'Expand summary',
+    'detail.collapseSummary': 'Collapse summary',
     'detail.instructionsHashTitle': 'Channel instructions hash',
     'detail.instructionsQuotaAria': 'Channel instructions usage {used} / {max}',
     'channels.capacityAria': 'Capacity {used} / {max}',
     'common.loading': 'Loading',
     'oauthAuth.errFailed': 'Authorization failed',
     'oauthAuth.errDeniedFailed': 'Failed to deny authorization',
-    'oauthAuth.errLoginFailed': 'Sign in failed',
 
     // Global Instructions
     'global.title': 'Global Instructions',

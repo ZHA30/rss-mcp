@@ -6,6 +6,7 @@ import type { MdTabs } from '@material/web/tabs/tabs.js';
 import type { OAuthClientGrant, SecuritySettingsModel } from '../types';
 import { formatDaysUntil, formatRelativeTime } from '../format';
 import { LocaleController, t } from '../i18n';
+import { sharedActionStyles, sharedReducedMotionStyles } from '../styles/shared';
 
 type RotateTarget = 'feed' | 'mcp' | null;
 
@@ -26,6 +27,7 @@ export class RssOauthView extends LitElement {
   @state() private showMcpToken = false;
   @state() private draftFeedToken = '';
   @state() private feedTokenError = '';
+  @state() private submittingFeedToken = false;
 
   // Account password form
   @state() private editUsername = '';
@@ -51,7 +53,10 @@ export class RssOauthView extends LitElement {
     }
   }
 
-  static styles = css`
+  static styles = [
+    sharedActionStyles,
+    sharedReducedMotionStyles,
+    css`
     *,
     *::before,
     *::after {
@@ -86,15 +91,8 @@ export class RssOauthView extends LitElement {
       letter-spacing: -0.02em;
     }
 
-    .danger-btn {
-      --md-filled-button-container-color: var(--md-sys-color-error);
-      --md-filled-button-label-text-color: var(--md-sys-color-on-error);
-    }
-
-    .danger-outlined-btn {
-      --md-outlined-button-label-text-color: var(--md-sys-color-error);
-      --md-outlined-button-outline-color: var(--md-sys-color-error);
-      --md-outlined-button-icon-color: var(--md-sys-color-error);
+    h1:lang(zh-CN) {
+      letter-spacing: 0;
     }
 
     .surface-card {
@@ -294,6 +292,11 @@ export class RssOauthView extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
     }
 
+    .client-active-inline {
+      display: none;
+      font-variant-numeric: tabular-nums;
+    }
+
     .mono {
       font-family: var(--md-ref-typeface-mono);
       overflow-wrap: anywhere;
@@ -395,6 +398,9 @@ export class RssOauthView extends LitElement {
       .col-active {
         display: none;
       }
+      .client-active-inline {
+        display: inline;
+      }
     }
 
     @media (max-width: 820px) {
@@ -449,7 +455,8 @@ export class RssOauthView extends LitElement {
         grid-template-columns: 1fr;
       }
     }
-  `;
+  `,
+  ];
 
   private maskToken(token: string): string {
     if (!token) return '—';
@@ -510,11 +517,13 @@ export class RssOauthView extends LitElement {
   private openEditFeedToken() {
     this.draftFeedToken = this.security?.feed_token ?? '';
     this.feedTokenError = '';
+    this.submittingFeedToken = false;
     this.editFeedTokenDialog?.show();
   }
 
   private handleSaveFeedToken(e: Event) {
     e.preventDefault();
+    if (this.submittingFeedToken) return;
     const trimmed = this.draftFeedToken.trim();
     if (!trimmed) {
       this.feedTokenError = t('security.errTokenRequired');
@@ -528,21 +537,36 @@ export class RssOauthView extends LitElement {
       this.feedTokenError = t('security.errTokenSpace');
       return;
     }
+    this.submittingFeedToken = true;
     this.dispatchEvent(
       new CustomEvent('update-feed-token', {
-        detail: { token: trimmed },
+        detail: {
+          token: trimmed,
+          onSettled: (ok: boolean) => {
+            this.submittingFeedToken = false;
+            if (ok) {
+              this.editFeedTokenDialog?.close();
+            }
+          },
+        },
         bubbles: true,
         composed: true,
       }),
     );
-    this.editFeedTokenDialog?.close();
   }
 
   private handleToggleMcpToken(e: Event) {
     const sw = e.target as MdSwitch;
     this.dispatchEvent(
       new CustomEvent('toggle-mcp-token', {
-        detail: { enabled: sw.selected },
+        detail: {
+          enabled: sw.selected,
+          onSettled: (ok: boolean) => {
+            if (!ok) {
+              sw.selected = this.security.mcp_token_enabled;
+            }
+          },
+        },
         bubbles: true,
         composed: true,
       }),
@@ -624,6 +648,7 @@ export class RssOauthView extends LitElement {
               </span>
               <md-icon-button
                 aria-label=${this.showFeedToken ? t('common.hide') : t('common.show')}
+                aria-pressed=${String(this.showFeedToken)}
                 title=${this.showFeedToken ? t('common.hide') : t('common.show')}
                 @click=${() => (this.showFeedToken = !this.showFeedToken)}
               >
@@ -684,6 +709,7 @@ export class RssOauthView extends LitElement {
                     </span>
                     <md-icon-button
                       aria-label=${this.showMcpToken ? t('common.hide') : t('common.show')}
+                      aria-pressed=${String(this.showMcpToken)}
                       title=${this.showMcpToken ? t('common.hide') : t('common.show')}
                       @click=${() => (this.showMcpToken = !this.showMcpToken)}
                     >
@@ -746,6 +772,9 @@ export class RssOauthView extends LitElement {
                             <div class="client-sub">
                               <span class="mono">${grant.client_id}</span>
                               <span>${grant.redirect_host}</span>
+                              <span class="client-active-inline">
+                                · ${formatRelativeTime(grant.last_used_at)}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -829,6 +858,8 @@ export class RssOauthView extends LitElement {
               slot="trailing-icon"
               type="button"
               aria-label=${this.showCurrentPwd ? t('auth.hidePassword') : t('auth.showPassword')}
+              aria-pressed=${String(this.showCurrentPwd)}
+              title=${this.showCurrentPwd ? t('auth.hidePassword') : t('auth.showPassword')}
               @click=${() => (this.showCurrentPwd = !this.showCurrentPwd)}
             >
               <md-icon aria-hidden="true">
@@ -854,6 +885,8 @@ export class RssOauthView extends LitElement {
               slot="trailing-icon"
               type="button"
               aria-label=${this.showNewPwd ? t('auth.hidePassword') : t('auth.showPassword')}
+              aria-pressed=${String(this.showNewPwd)}
+              title=${this.showNewPwd ? t('auth.hidePassword') : t('auth.showPassword')}
               @click=${() => (this.showNewPwd = !this.showNewPwd)}
             >
               <md-icon aria-hidden="true">
@@ -879,6 +912,8 @@ export class RssOauthView extends LitElement {
               slot="trailing-icon"
               type="button"
               aria-label=${this.showConfirmPwd ? t('auth.hidePassword') : t('auth.showPassword')}
+              aria-pressed=${String(this.showConfirmPwd)}
+              title=${this.showConfirmPwd ? t('auth.hidePassword') : t('auth.showPassword')}
               @click=${() => (this.showConfirmPwd = !this.showConfirmPwd)}
             >
               <md-icon aria-hidden="true">
@@ -990,6 +1025,7 @@ export class RssOauthView extends LitElement {
             label=${t('security.feedToken')}
             type="text"
             ?required=${true}
+            ?disabled=${this.submittingFeedToken}
             .value=${this.draftFeedToken}
             ?error=${Boolean(this.feedTokenError)}
             .errorText=${this.feedTokenError}
@@ -1003,10 +1039,17 @@ export class RssOauthView extends LitElement {
           </md-outlined-text-field>
         </form>
         <div slot="actions">
-          <md-outlined-button @click=${() => this.editFeedTokenDialog?.close()}>
+          <md-outlined-button
+            ?disabled=${this.submittingFeedToken}
+            @click=${() => this.editFeedTokenDialog?.close()}
+          >
             ${t('common.cancel')}
           </md-outlined-button>
-          <md-filled-button type="submit" form="edit-feed-token-form">
+          <md-filled-button
+            type="submit"
+            form="edit-feed-token-form"
+            ?disabled=${this.submittingFeedToken}
+          >
             ${t('common.save')}
           </md-filled-button>
         </div>

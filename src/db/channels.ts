@@ -4,6 +4,8 @@ import {
   type ChannelRow,
   type ChannelStatus,
   type ChannelSummary,
+  DbError,
+  type DbErrorCode,
   type ItemRow,
   type RevisionDiff,
   type RevisionItemDiff,
@@ -13,7 +15,7 @@ import {
 import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
 import { computeNextVersionTag } from './version-tag.js';
 
-export { withOptimisticRetry };
+export { DbError, type DbErrorCode, withOptimisticRetry };
 
 export const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
 export const MAX_REVISIONS = 30;
@@ -28,29 +30,6 @@ export function computePurgeAfter(
   const parsed = Date.parse(archivedAt);
   if (Number.isNaN(parsed)) return null;
   return new Date(parsed + retentionDays * 86_400_000).toISOString();
-}
-
-export type DbErrorCode =
-  | 'INVALID_SLUG'
-  | 'INVALID_INPUT'
-  | 'CHANNEL_NOT_FOUND'
-  | 'CHANNEL_NOT_ACTIVE'
-  | 'CHANNEL_ARCHIVED'
-  | 'ITEM_NOT_FOUND'
-  | 'REVISION_NOT_FOUND'
-  | 'CONFLICT'
-  | 'INVALID_ROLLBACK';
-
-export class DbError extends Error {
-  readonly code: DbErrorCode;
-  readonly details?: Record<string, unknown>;
-
-  constructor(code: DbErrorCode, message: string, details?: Record<string, unknown>) {
-    super(message);
-    this.name = 'DbError';
-    this.code = code;
-    this.details = details;
-  }
 }
 
 export interface ListChannelsOptions {
@@ -879,9 +858,9 @@ export async function purgeExpiredArchivedChannels(
   const purged: string[] = [];
 
   for (let offset = 0; offset < slugs.length; offset += PURGE_BATCH_SIZE) {
-    const chunk = slugs.slice(offset, offset + PURGE_BATCH_SIZE);
+    const slugBatch = slugs.slice(offset, offset + PURGE_BATCH_SIZE);
     const stmts: D1PreparedStatement[] = [];
-    for (const slug of chunk) {
+    for (const slug of slugBatch) {
       stmts.push(
         db
           .prepare(
@@ -911,10 +890,10 @@ export async function purgeExpiredArchivedChannels(
     }
 
     const batchResults = await db.batch(stmts);
-    for (let i = 0; i < chunk.length; i++) {
+    for (let i = 0; i < slugBatch.length; i++) {
       const channelDeleteResult = batchResults[i * 3 + 2];
       if ((channelDeleteResult?.meta.changes ?? 0) > 0) {
-        purged.push(chunk[i]!);
+        purged.push(slugBatch[i]!);
       }
     }
   }

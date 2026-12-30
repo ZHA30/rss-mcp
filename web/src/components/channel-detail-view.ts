@@ -35,7 +35,10 @@ export class RssChannelDetailView extends LitElement {
   @state() private rollbackDryRun: RollbackApiResponse | null = null;
   @state() private loadingRollbackPreview = false;
   @state() private rollbackPreviewError = false;
+  @state() private expandedGuids: Record<string, boolean> = {};
+  @state() private copiedKey = '';
   private rollbackPreviewSeq = 0;
+  private copyTimer: number | undefined;
 
   // Form states
   @state() private channelTitle = '';
@@ -93,6 +96,10 @@ export class RssChannelDetailView extends LitElement {
       letter-spacing: -0.02em;
       min-width: 0;
       overflow-wrap: anywhere;
+    }
+
+    h1:lang(zh-CN) {
+      letter-spacing: 0;
     }
 
     .header-badges {
@@ -257,7 +264,7 @@ export class RssChannelDetailView extends LitElement {
     .mono-field {
       --md-outlined-text-field-input-text-font: var(--md-ref-typeface-mono);
       --md-outlined-text-field-input-text-size: 13px;
-      --md-outlined-text-field-input-text-line-height: 21px;
+      --md-outlined-text-field-input-text-line-height: 22px;
     }
 
     .mono {
@@ -332,6 +339,20 @@ export class RssChannelDetailView extends LitElement {
       color: var(--md-sys-color-on-primary-container);
       font-family: var(--md-ref-typeface-brand);
       font-weight: 600;
+    }
+
+    .footer-pill.quota-warn {
+      border-color: transparent;
+      background: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
+      --md-circular-progress-active-indicator-color: var(--md-sys-color-tertiary);
+    }
+
+    .footer-pill.quota-danger {
+      border-color: transparent;
+      background: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
+      --md-circular-progress-active-indicator-color: var(--md-sys-color-error);
     }
 
     .footer-btns {
@@ -535,10 +556,35 @@ export class RssChannelDetailView extends LitElement {
       color: var(--md-sys-color-on-surface);
     }
 
-    .item-summary {
+    .item-summary-btn {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      padding: 0;
+      border: none;
+      background: transparent;
+      text-align: left;
       font: var(--md-sys-typescale-body-small);
       color: var(--md-sys-color-on-surface-variant);
       line-height: 1.5;
+      cursor: pointer;
+      border-radius: var(--md-sys-shape-corner-extra-small);
+    }
+
+    .item-summary-btn.is-expanded {
+      display: block;
+      -webkit-line-clamp: unset;
+      overflow: visible;
+    }
+
+    .item-summary-btn:hover {
+      color: var(--md-sys-color-on-surface);
+    }
+
+    .item-summary-btn:focus-visible {
+      outline: 2px solid var(--md-sys-color-primary);
+      outline-offset: 2px;
     }
 
     .item-meta {
@@ -604,6 +650,17 @@ export class RssChannelDetailView extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
       font-size: 11px;
       font-family: var(--md-ref-typeface-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rollback-loading {
+      display: flex;
+      justify-content: center;
+      padding: 16px 0;
+    }
+
+    .rollback-loading md-circular-progress {
+      --md-circular-progress-size: 28px;
     }
 
     .diff-section {
@@ -657,6 +714,14 @@ export class RssChannelDetailView extends LitElement {
       }
       .rev-action-slot {
         align-self: flex-end;
+      }
+    }
+
+    @media (max-width: 600px) {
+      md-primary-tab {
+        --md-primary-tab-container-height: 44px;
+        font-size: 12px;
+        padding: 0 8px;
       }
     }
   `;
@@ -719,7 +784,44 @@ export class RssChannelDetailView extends LitElement {
     this.errors = {};
   }
 
-  private emitCopy(label: string, text: string) {
+  connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener('keydown', this.handleKeydown);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener('keydown', this.handleKeydown);
+    if (this.copyTimer) window.clearTimeout(this.copyTimer);
+    this.copyTimer = undefined;
+    super.disconnectedCallback();
+  }
+
+  private handleKeydown = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      if (this.activeTab === 0 || this.activeTab === 1) {
+        e.preventDefault();
+        if (this.channel && this.channel.status !== 'archived' && this.isDirty) {
+          void this.handleSaveConfig();
+        }
+      }
+    }
+  };
+
+  private toggleSummary(guid: string) {
+    this.expandedGuids = {
+      ...this.expandedGuids,
+      [guid]: !this.expandedGuids[guid],
+    };
+  }
+
+  private emitCopy(label: string, text: string, key?: string) {
+    if (key) {
+      this.copiedKey = key;
+      if (this.copyTimer) window.clearTimeout(this.copyTimer);
+      this.copyTimer = window.setTimeout(() => {
+        if (this.copiedKey === key) this.copiedKey = '';
+      }, 1500);
+    }
     this.dispatchEvent(
       new CustomEvent('copy-text', {
         detail: { label, text },
@@ -746,16 +848,6 @@ export class RssChannelDetailView extends LitElement {
     );
   }
 
-  private validateUrl(raw: string): boolean {
-    if (!raw.trim()) return true;
-    try {
-      const u = new URL(raw.trim());
-      return u.protocol === 'http:' || u.protocol === 'https:';
-    } catch {
-      return false;
-    }
-  }
-
   private async handleSaveConfig() {
     const errs: Record<string, string> = {};
     const title = this.channelTitle.trim();
@@ -770,8 +862,8 @@ export class RssChannelDetailView extends LitElement {
       errs.maxItems = t('create.errMaxItems');
     }
     if (language.length < 2 || language.length > 32) errs.language = t('create.errLang');
-    if (!this.validateUrl(this.siteUrl)) errs.siteUrl = t('create.errUrl');
-    if (!this.validateUrl(this.imageUrl)) errs.imageUrl = t('create.errUrl');
+    if (this.siteUrl.trim() && !isSafeHttpUrl(this.siteUrl.trim())) errs.siteUrl = t('create.errUrl');
+    if (this.imageUrl.trim() && !isSafeHttpUrl(this.imageUrl.trim())) errs.imageUrl = t('create.errUrl');
 
     let ttlNum: number | null = null;
     if (this.ttl.trim()) {
@@ -886,7 +978,7 @@ export class RssChannelDetailView extends LitElement {
                       </span>
                     `
                   : null}
-                <span class="footer-pill">
+                <span class="footer-pill ${instRatio > 0.95 ? 'quota-danger' : instRatio > 0.85 ? 'quota-warn' : ''}">
                   <span class="footer-ring">
                     <md-circular-progress
                       aria-label=${t('detail.instructionsQuotaAria', { used: instLen, max: MAX_CHANNEL_INSTRUCTIONS })}
@@ -997,9 +1089,9 @@ export class RssChannelDetailView extends LitElement {
                 <md-icon-button
                   aria-label=${t('channels.copyRss')}
                   title=${t('channels.copyRss')}
-                  @click=${() => this.emitCopy('RSS', this.channel.feed_url)}
+                  @click=${() => this.emitCopy('RSS', this.channel.feed_url, 'rss')}
                 >
-                  <md-icon aria-hidden="true">rss_feed</md-icon>
+                  <md-icon aria-hidden="true">${this.copiedKey === 'rss' ? 'check' : 'rss_feed'}</md-icon>
                 </md-icon-button>
                 <md-icon-button
                   class="archive-icon-btn"
@@ -1359,7 +1451,21 @@ export class RssChannelDetailView extends LitElement {
                                       </span>
                                       <div class="item-body">
                                         <div class="item-title">${item.title}</div>
-                                        <div class="item-summary">${item.summary}</div>
+                                        ${item.summary
+                                          ? html`
+                                              <button
+                                                type="button"
+                                                class="item-summary-btn ${this.expandedGuids[item.guid] ? 'is-expanded' : ''}"
+                                                aria-expanded=${String(Boolean(this.expandedGuids[item.guid]))}
+                                                title=${this.expandedGuids[item.guid]
+                                                  ? t('detail.collapseSummary')
+                                                  : t('detail.expandSummary')}
+                                                @click=${() => this.toggleSummary(item.guid)}
+                                              >
+                                                ${item.summary}
+                                              </button>
+                                            `
+                                          : null}
                                         <div class="item-meta">
                                           <span class="author-time-badge">
                                             ${item.author
@@ -1390,9 +1496,11 @@ export class RssChannelDetailView extends LitElement {
                                       <md-icon-button
                                         aria-label=${t('detail.copyGuid')}
                                         title=${t('detail.copyGuid')}
-                                        @click=${() => this.emitCopy('GUID', item.guid)}
+                                        @click=${() => this.emitCopy('GUID', item.guid, `guid:${item.guid}`)}
                                       >
-                                        <md-icon aria-hidden="true">content_copy</md-icon>
+                                        <md-icon aria-hidden="true">
+                                          ${this.copiedKey === `guid:${item.guid}` ? 'check' : 'content_copy'}
+                                        </md-icon>
                                       </md-icon-button>
                                       ${isSafeHttpUrl(item.link)
                                         ? html`
@@ -1452,8 +1560,11 @@ export class RssChannelDetailView extends LitElement {
 
                 ${this.loadingRollbackPreview
                   ? html`
-                      <div class="diff-section">
-                        <div class="diff-row">…</div>
+                      <div class="rollback-loading">
+                        <md-circular-progress
+                          indeterminate
+                          aria-label=${t('common.loading')}
+                        ></md-circular-progress>
                       </div>
                     `
                   : this.rollbackPreviewError
@@ -1542,9 +1653,20 @@ export class RssChannelDetailView extends LitElement {
           <md-outlined-button @click=${() => this.rollbackDialog?.close()}>
             ${t('common.cancel')}
           </md-outlined-button>
+          ${this.rollbackPreviewError
+            ? html`
+                <md-outlined-button
+                  @click=${() =>
+                    this.pendingRollbackTarget &&
+                    void this.openRollbackPreview(this.pendingRollbackTarget)}
+                >
+                  ${t('detail.retryPreview')}
+                </md-outlined-button>
+              `
+            : null}
           <md-filled-button
             class=${rollbackDryRun && rollbackDryRun.items_deleted > 0 ? 'danger-btn' : ''}
-            ?disabled=${this.loadingRollbackPreview}
+            ?disabled=${this.loadingRollbackPreview || this.rollbackPreviewError}
             @click=${this.confirmRollback}
           >
             ${t('common.rollback')}

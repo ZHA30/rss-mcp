@@ -428,7 +428,8 @@ export async function publishItems(
                    content_format = ?, content_md = ?, content_html = ?,
                    categories_json = ?, comments = ?, enclosure_json = ?, source_json = ?, image = ?,
                    published_at = ?, updated_at = ?
-               WHERE channel_slug = ? AND guid = ?`,
+               WHERE channel_slug = ? AND guid = ?
+                 AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
             )
             .bind(
               afterSnapshot.guid_is_permalink ? 1 : 0,
@@ -448,6 +449,8 @@ export async function publishItems(
               afterSnapshot.updated_at,
               slug,
               item.guid,
+              slug,
+              channel.version,
             ),
         );
 
@@ -499,7 +502,8 @@ export async function publishItems(
                 content_format, content_md, content_html,
                 categories_json, comments, enclosure_json, source_json, image,
                 published_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+              WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
             )
             .bind(
               slug,
@@ -520,6 +524,8 @@ export async function publishItems(
               afterSnapshot.published_at,
               afterSnapshot.created_at,
               afterSnapshot.updated_at,
+              slug,
+              channel.version,
             ),
         );
 
@@ -584,7 +590,13 @@ export async function publishItems(
       const snapshot = prunedSnapshots.get(guid);
       if (!snapshot) continue;
       stmts.push(
-        db.prepare('DELETE FROM items WHERE channel_slug = ? AND guid = ?').bind(slug, guid),
+        db
+          .prepare(
+            `DELETE FROM items
+             WHERE channel_slug = ? AND guid = ?
+               AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+          )
+          .bind(slug, guid, slug, channel.version),
       );
       itemDiffs.push({ guid, op: 'prune', before: snapshot, after: null });
     }
@@ -716,7 +728,13 @@ export async function deleteItems(
         after: null,
       });
       stmts.push(
-        db.prepare('DELETE FROM items WHERE channel_slug = ? AND guid = ?').bind(slug, guid),
+        db
+          .prepare(
+            `DELETE FROM items
+             WHERE channel_slug = ? AND guid = ?
+               AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+          )
+          .bind(slug, guid, slug, channel.version),
       );
     }
 

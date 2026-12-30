@@ -1,4 +1,4 @@
-import { LitElement, css, html, svg } from 'lit';
+import { LitElement, css, html, nothing, svg } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { DEFAULT_SEED_COLOR } from '../styles/dynamic-theme';
 import './theme-toolbar';
@@ -207,7 +207,7 @@ export class RssAuthShell extends LitElement {
         </rss-theme-toolbar>
 
         <main class="auth-shell">
-          <section class="brand-panel" aria-label=${this.panelLabel || ''}>
+          <section class="brand-panel" aria-label=${this.panelLabel || nothing}>
             <svg
               class="panel-art"
               viewBox="0 0 300 360"
@@ -282,7 +282,7 @@ export class RssAuthShell extends LitElement {
             <slot name="panel"></slot>
           </section>
 
-          <section class="form-panel" aria-label=${this.formLabel || ''}>
+          <section class="form-panel" aria-label=${this.formLabel || nothing}>
             <slot></slot>
           </section>
         </main>

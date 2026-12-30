@@ -87,6 +87,7 @@ function parseRedirectUris(json: string): string[] {
 export async function verifyOAuthAccessToken(
   db: D1Database,
   rawToken: string,
+  waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<boolean> {
   if (!rawToken || !rawToken.startsWith('oa_at_')) return false;
   const hash = await sha256Hex(rawToken);
@@ -105,13 +106,17 @@ export async function verifyOAuthAccessToken(
   // Best-effort, throttled last_used_at update: never fail a valid request on write errors.
   const lastUsed = row.last_used_at ? Date.parse(row.last_used_at) : NaN;
   if (Number.isNaN(lastUsed) || Date.now() - lastUsed > LAST_USED_THROTTLE_MS) {
-    try {
-      await db
-        .prepare('UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?')
-        .bind(now, row.id)
-        .run();
-    } catch (err) {
-      console.error('oauth last_used_at update failed', err);
+    const updatePromise = db
+      .prepare('UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?')
+      .bind(now, row.id)
+      .run()
+      .catch((err) => {
+        console.error('oauth last_used_at update failed', err);
+      });
+    if (waitUntil) {
+      waitUntil(updatePromise);
+    } else {
+      await updatePromise;
     }
   }
   return true;
@@ -352,7 +357,7 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
     const state = typeof body.state === 'string' ? body.state : '';
     const codeChallenge = typeof body.code_challenge === 'string' ? body.code_challenge.trim() : '';
     const codeChallengeMethod =
-      typeof body.code_challenge_method === 'string' ? body.code_challenge_method.trim() : 'S256';
+      typeof body.code_challenge_method === 'string' ? body.code_challenge_method.trim() : '';
 
     if (state.length > MAX_STATE_LENGTH) {
       return c.json({ error: 'state too long' }, 400);

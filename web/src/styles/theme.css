@@ -63,6 +63,11 @@
   --md-sys-typescale-label-small-line-height: 16px;
   --md-sys-typescale-label-small-weight: 500;
 
+  --md-sys-typescale-code-small-font: var(--md-ref-typeface-mono);
+  --md-sys-typescale-code-small-size: 12px;
+  --md-sys-typescale-code-small-line-height: 16px;
+  --md-sys-typescale-code-small-weight: 400;
+
   /* MD3 Shorthand Typescale Utilities (derived from atomic tokens) */
   --md-sys-typescale-headline-small: var(--md-sys-typescale-headline-small-weight)
     var(--md-sys-typescale-headline-small-size) / var(--md-sys-typescale-headline-small-line-height)
@@ -94,6 +99,9 @@
   --md-sys-typescale-label-small: var(--md-sys-typescale-label-small-weight)
     var(--md-sys-typescale-label-small-size) / var(--md-sys-typescale-label-small-line-height)
     var(--md-sys-typescale-label-small-font);
+  --md-sys-typescale-code-small: var(--md-sys-typescale-code-small-weight)
+    var(--md-sys-typescale-code-small-size) / var(--md-sys-typescale-code-small-line-height)
+    var(--md-sys-typescale-code-small-font);
 
   /* MD3 Shape Scale */
   --md-sys-shape-corner-none: 0px;
@@ -163,16 +171,16 @@
   --app-badge-mcp-fg: var(--md-sys-color-inverse-on-surface);
   --app-badge-dot: #d0bcff;
 
-  /* Status Semantic Tokens */
-  --app-status-active-bg: var(--md-sys-color-secondary-container);
-  --app-status-active-fg: var(--md-sys-color-on-secondary-container);
-  --app-status-active-dot: var(--md-sys-color-primary);
-  --app-status-paused-bg: var(--md-sys-color-tertiary-container);
-  --app-status-paused-fg: var(--md-sys-color-on-tertiary-container);
-  --app-status-paused-dot: var(--md-sys-color-tertiary);
-  --app-status-archived-bg: var(--md-sys-color-surface-container-high);
-  --app-status-archived-fg: var(--md-sys-color-on-surface-variant);
-  --app-status-archived-dot: var(--md-sys-color-outline);
+  /* Status Semantic Tokens (static baseline; harmonized at runtime by dynamic-theme.ts) */
+  --app-status-active-bg: #d7f5dc;
+  --app-status-active-fg: #0b3818;
+  --app-status-active-dot: #1e8e3e;
+  --app-status-paused-bg: #ffebc7;
+  --app-status-paused-fg: #3e2500;
+  --app-status-paused-dot: #c26d00;
+  --app-status-archived-bg: #ffd9d6;
+  --app-status-archived-fg: #410e0b;
+  --app-status-archived-dot: #b3261e;
 }
 
 :root[data-theme='dark'] {
@@ -237,16 +245,16 @@
   --app-badge-mcp-fg: var(--md-sys-color-on-surface);
   --app-badge-dot: var(--md-sys-color-primary);
 
-  /* Status Semantic Tokens */
-  --app-status-active-bg: var(--md-sys-color-secondary-container);
-  --app-status-active-fg: var(--md-sys-color-on-secondary-container);
-  --app-status-active-dot: var(--md-sys-color-primary);
-  --app-status-paused-bg: var(--md-sys-color-tertiary-container);
-  --app-status-paused-fg: var(--md-sys-color-on-tertiary-container);
-  --app-status-paused-dot: var(--md-sys-color-tertiary);
-  --app-status-archived-bg: var(--md-sys-color-surface-container-high);
-  --app-status-archived-fg: var(--md-sys-color-on-surface-variant);
-  --app-status-archived-dot: var(--md-sys-color-outline);
+  /* Status Semantic Tokens (static baseline; harmonized at runtime by dynamic-theme.ts) */
+  --app-status-active-bg: #154d27;
+  --app-status-active-fg: #c9f2d0;
+  --app-status-active-dot: #7cd992;
+  --app-status-paused-bg: #5b3a00;
+  --app-status-paused-fg: #ffdfa8;
+  --app-status-paused-dot: #f5b95b;
+  --app-status-archived-bg: #6b1a16;
+  --app-status-archived-fg: #ffd9d6;
+  --app-status-archived-dot: #f29d98;
 }
 
 *,
@@ -269,6 +277,18 @@ body {
 .mono {
   font-family: var(--md-ref-typeface-mono);
   font-variant-numeric: tabular-nums;
+}
+
+h1:lang(en),
+h2:lang(en),
+h3:lang(en) {
+  letter-spacing: -0.02em;
+}
+
+h1:lang(zh-CN),
+h2:lang(zh-CN),
+h3:lang(zh-CN) {
+  letter-spacing: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -17,7 +17,7 @@ export class RssBrandBadge extends LitElement {
       border: 1px solid var(--md-sys-color-outline-variant);
       font-family: var(--md-ref-typeface-brand);
       font-size: 12px;
-      font-weight: 800;
+      font-weight: 700;
       letter-spacing: 0.1em;
       line-height: 1;
     }

@@ -1,3 +1,5 @@
+import { sha256Hex } from '../auth/crypto';
+
 const TRACKING_PARAMS = new Set([
   'fbclid',
   'gclid',
@@ -70,17 +72,6 @@ export interface ResolvedGuid {
 }
 
 const HTTP_URL_RE = /^https?:\/\//i;
-
-async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  const view = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < view.length; i++) {
-    hex += view[i]!.toString(16).padStart(2, '0');
-  }
-  return hex;
-}
 
 export async function resolveGuid(input: ResolveGuidInput): Promise<ResolvedGuid> {
   const explicitGuid = input.guid?.trim();

@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
+import '@material/web/progress/linear-progress.js';
 import type { MdDialog } from '@material/web/dialog/dialog.js';
 import type { MdSwitch } from '@material/web/switch/switch.js';
 import type {
@@ -15,13 +16,11 @@ import type {
 } from './types';
 import { formatRelativeTime, MAX_GLOBAL_INSTRUCTIONS } from './format';
 import { api, ApiError } from './api';
-import {
-  applyDynamicTheme,
-  DEFAULT_SEED_COLOR,
-  SEED_PRESETS,
-} from './styles/dynamic-theme';
-import { LocaleController, t, toggleLocale } from './i18n';
+import { applyDynamicTheme, DEFAULT_SEED_COLOR } from './styles/dynamic-theme';
+import { LocaleController, t } from './i18n';
 import type { RssChannelCreateDialog } from './components/channel-create-dialog';
+import './components/brand-badge';
+import './components/theme-toolbar';
 import './components/login-view';
 import './components/oauth-authorize-view';
 import './components/channel-create-dialog';
@@ -92,15 +91,17 @@ export class RssMcpApp extends LitElement {
   @query('#row-archive-dialog') private rowArchiveDialog!: MdDialog;
   @query('#dirty-guard-dialog') private dirtyDialog!: MdDialog;
   @query('#main-content') private mainEl!: HTMLElement | null;
+  @query('.channel-search input') private searchInputEl!: HTMLInputElement | null;
 
   @state() private authLoading = true;
   @state() private authenticated = false;
   @state() private setupMode = false;
   @state() private darkTheme = false;
   @state() private seedColor = DEFAULT_SEED_COLOR;
-  @state() private themePickerOpen = false;
   @state() private section: NavSection = 'channels';
   @state() private selectedSlug: string | null = null;
+  @state() private detailLoadingSlug: string | null = null;
+  @state() private copiedKey = '';
   @state() private oauthAuthorizeParams: OAuthAuthorizeParams | null = null;
   @state() private statusFilter: StatusFilter = 'all';
   @state() private searchQuery = '';
@@ -110,25 +111,12 @@ export class RssMcpApp extends LitElement {
   @state() private snackbarError = false;
   @state() private pendingArchiveChannel: ChannelModel | null = null;
 
-  @state() private globalInstructions: GlobalInstructionsModel = {
-    configured: false,
-    version: 0,
-    updated_at: null,
-    instructions: null,
-    max_length: MAX_GLOBAL_INSTRUCTIONS,
-  };
+  @state() private globalInstructions: GlobalInstructionsModel = emptyGlobalInstructions();
   @state() private channels: ChannelModel[] = [];
   @state() private revisionsBySlug: Record<string, RevisionItem[]> = {};
   @state() private itemsBySlug: Record<string, ItemPreview[]> = {};
   @state() private oauthGrants: OAuthClientGrant[] = [];
-  @state() private securitySettings: SecuritySettingsModel = {
-    username: '',
-    feed_token: '',
-    feed_token_updated_at: null,
-    mcp_token: '',
-    mcp_token_enabled: false,
-    mcp_token_updated_at: null,
-  };
+  @state() private securitySettings: SecuritySettingsModel = emptySecuritySettings();
 
   private snackbarTimer: number | undefined;
   private pendingNavAction: (() => void) | null = null;
@@ -163,7 +151,8 @@ export class RssMcpApp extends LitElement {
       this.syncHash(true);
     }
     window.addEventListener('hashchange', this.handleHashChange);
-    window.addEventListener('click', this.handleDocumentClick);
+    window.addEventListener('keydown', this.handleGlobalKeydown);
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
     this.syncDocumentTitle();
     void this.bootstrapAuth();
   }
@@ -210,6 +199,7 @@ export class RssMcpApp extends LitElement {
 
   private async loadChannelDetail(slug: string) {
     const seq = (this.detailLoadSeq[slug] = (this.detailLoadSeq[slug] ?? 0) + 1);
+    this.detailLoadingSlug = slug;
     try {
       const detail = await api.getChannelDetail(slug);
       // Drop stale responses (newer request for same slug, or logged out meanwhile).
@@ -219,6 +209,10 @@ export class RssMcpApp extends LitElement {
       this.itemsBySlug = { ...this.itemsBySlug, [slug]: detail.items };
     } catch (err) {
       this.handleApiError(err);
+    } finally {
+      if (this.detailLoadSeq[slug] === seq && this.detailLoadingSlug === slug) {
+        this.detailLoadingSlug = null;
+      }
     }
   }
 
@@ -238,6 +232,7 @@ export class RssMcpApp extends LitElement {
     this.revisionsBySlug = {};
     this.itemsBySlug = {};
     this.detailLoadSeq = {};
+    this.detailLoadingSlug = null;
     this.globalInstructions = emptyGlobalInstructions();
     this.selectedSlug = null;
     this.oauthAuthorizeParams = null;
@@ -245,7 +240,7 @@ export class RssMcpApp extends LitElement {
 
   private handleApiError(err: unknown) {
     if (err instanceof ApiError && err.status === 401) {
-      this.authenticated = false;
+      this.resetSessionState();
       return;
     }
     const msg = err instanceof Error ? err.message : 'Request failed';
@@ -254,7 +249,8 @@ export class RssMcpApp extends LitElement {
 
   disconnectedCallback() {
     window.removeEventListener('hashchange', this.handleHashChange);
-    window.removeEventListener('click', this.handleDocumentClick);
+    window.removeEventListener('keydown', this.handleGlobalKeydown);
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
     if (this.snackbarTimer) window.clearTimeout(this.snackbarTimer);
     this.snackbarTimer = undefined;
     for (const id of this.timers) window.clearTimeout(id);
@@ -279,6 +275,26 @@ export class RssMcpApp extends LitElement {
       min-height: 100dvh;
       overflow-x: clip;
       color: var(--md-sys-color-on-background);
+    }
+
+    .auth-loading {
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+    }
+
+    .app-shell {
+      min-height: 100dvh;
+      background: var(--md-sys-color-surface-container-low);
+    }
+
+    .app-shell.is-dark {
+      background: var(--md-sys-color-background);
+    }
+
+    .detail-progress {
+      width: 100%;
+      border-radius: var(--md-sys-shape-corner-full);
     }
 
     /* Skip Link */
@@ -341,168 +357,10 @@ export class RssMcpApp extends LitElement {
       flex-shrink: 0;
     }
 
-    .brand-badge {
-      display: inline-flex;
-      align-items: stretch;
-      padding: 2px;
-      border-radius: 10px;
-      background: var(--md-sys-color-surface-container-highest);
-      border: 1px solid var(--md-sys-color-outline-variant);
-      font-family: var(--md-ref-typeface-brand);
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.1em;
-      line-height: 1;
-    }
-
-    .badge-rss {
-      display: inline-flex;
-      align-items: center;
-      padding: 6px 14px 6px 11px;
-      border-radius: 7px 0 0 7px;
-      background: linear-gradient(135deg, var(--app-badge-rss-bg), var(--app-badge-rss-accent));
-      color: var(--app-badge-rss-fg);
-      clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 100%, 0 100%);
-    }
-
-    .badge-mcp {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      margin-left: -4px;
-      padding: 6px 11px 6px 14px;
-      border-radius: 0 7px 7px 0;
-      background: var(--app-badge-mcp-bg);
-      color: var(--app-badge-mcp-fg);
-      font-family: var(--md-ref-typeface-mono);
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      clip-path: polygon(7px 0, 100% 0, 100% 100%, 0 100%);
-      transition: transform 160ms ease;
-    }
-
-    .badge-dot {
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: var(--app-badge-dot);
-      flex-shrink: 0;
-    }
-
-    .brand-btn:hover .badge-mcp {
-      transform: translateX(1.5px);
-    }
-
     .top-right {
       display: flex;
       align-items: center;
       gap: 4px;
-    }
-
-    .theme-picker-wrap {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-    }
-
-    .theme-popover {
-      position: absolute;
-      top: calc(100% + 8px);
-      right: 0;
-      z-index: 40;
-      width: 232px;
-      padding: 12px;
-      border-radius: var(--md-sys-shape-corner-large);
-      background: var(--md-sys-color-surface-container);
-      border: 1px solid var(--md-sys-color-outline-variant);
-      box-shadow: var(--app-elevation-snackbar);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .theme-popover-title {
-      font: var(--md-sys-typescale-label-medium);
-      color: var(--md-sys-color-on-surface-variant);
-    }
-
-    .swatch-grid {
-      display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      gap: 8px;
-    }
-
-    .swatch-btn {
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      border: 2px solid transparent;
-      padding: 0;
-      cursor: pointer;
-      display: grid;
-      place-items: center;
-      color: #ffffff;
-      transition: transform 140ms ease, border-color 140ms ease;
-    }
-
-    .swatch-btn:hover {
-      transform: scale(1.1);
-    }
-
-    .swatch-btn.active {
-      border-color: var(--md-sys-color-on-surface);
-      box-shadow: inset 0 0 0 2px var(--md-sys-color-surface-container);
-    }
-
-    .swatch-btn md-icon {
-      font-size: 16px;
-      width: 16px;
-      height: 16px;
-    }
-
-    .custom-color-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-top: 8px;
-      border-top: 1px solid var(--md-sys-color-outline-variant);
-      font: var(--md-sys-typescale-label-medium);
-      color: var(--md-sys-color-on-surface-variant);
-    }
-
-    .custom-color-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      cursor: pointer;
-    }
-
-    .custom-color-input {
-      width: 26px;
-      height: 26px;
-      padding: 0;
-      border: 1px solid var(--md-sys-color-outline-variant);
-      border-radius: 50%;
-      background: transparent;
-      cursor: pointer;
-      overflow: hidden;
-    }
-
-    .custom-color-input::-webkit-color-swatch-wrapper {
-      padding: 0;
-    }
-
-    .custom-color-input::-webkit-color-swatch {
-      border: none;
-      border-radius: 50%;
-    }
-
-    .seed-hex {
-      font-family: var(--md-ref-typeface-mono);
-      font-size: 12px;
-      color: var(--md-sys-color-on-surface);
-      text-transform: uppercase;
     }
 
     /* App Shell Body: Dedicated 80px Desktop MD3 Navigation Rail + Fluid Main Canvas */
@@ -625,6 +483,10 @@ export class RssMcpApp extends LitElement {
       letter-spacing: -0.015em;
       color: var(--md-sys-color-on-surface);
       white-space: nowrap;
+    }
+
+    .page-header h1:lang(zh-CN) {
+      letter-spacing: 0;
     }
 
     .count-badge {
@@ -995,7 +857,7 @@ export class RssMcpApp extends LitElement {
     }
 
     .row-slug {
-      flex-shrink: 1;
+      flex-shrink: 0;
       min-width: 0;
       max-width: 45%;
       overflow: hidden;
@@ -1005,6 +867,15 @@ export class RssMcpApp extends LitElement {
       font-size: 12px;
       line-height: 16px;
       color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .row-updated-inline {
+      display: none;
+      flex-shrink: 0;
+      font: var(--md-sys-typescale-body-small);
+      color: var(--md-sys-color-on-surface-variant);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .row-desc {
@@ -1209,6 +1080,9 @@ export class RssMcpApp extends LitElement {
       .head-updated {
         display: none;
       }
+      .row-updated-inline {
+        display: inline;
+      }
     }
 
     @media (max-width: 820px) {
@@ -1320,6 +1194,12 @@ export class RssMcpApp extends LitElement {
       }
     }
 
+    @media (max-width: 420px) {
+      .brand-btn rss-brand-badge {
+        display: none;
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *,
       *::before,
@@ -1344,14 +1224,33 @@ export class RssMcpApp extends LitElement {
     applyDynamicTheme(this.seedColor, this.darkTheme);
   }
 
-  private handleDocumentClick = (e: MouseEvent) => {
-    if (!this.themePickerOpen) return;
-    const path = e.composedPath();
-    const inside = path.some(
-      (n) => n instanceof HTMLElement && n.classList.contains('theme-picker-wrap'),
-    );
-    if (!inside) {
-      this.themePickerOpen = false;
+  private handleGlobalKeydown = (e: KeyboardEvent) => {
+    if (!this.authenticated || this.section !== 'channels' || this.selectedSlug) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      this.searchInputEl?.focus();
+      return;
+    }
+    if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const target = e.composedPath()[0];
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      this.searchInputEl?.focus();
+    }
+  };
+
+  private handleBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (this.isActiveViewDirty()) {
+      e.preventDefault();
+      e.returnValue = '';
     }
   };
 
@@ -1554,10 +1453,16 @@ export class RssMcpApp extends LitElement {
     }
   }
 
-  private async handleCopy(label: string, text: string) {
+  private async handleCopy(label: string, text: string, key?: string) {
     const trimmed = label.trim();
     try {
       await navigator.clipboard.writeText(text);
+      if (key) {
+        this.copiedKey = key;
+        this.schedule(() => {
+          if (this.copiedKey === key) this.copiedKey = '';
+        }, 1500);
+      }
       this.showSnackbar(t('toast.copied', { label: trimmed }), false);
     } catch {
       this.showSnackbar(t('toast.copyFailed'), true);
@@ -1740,7 +1645,9 @@ export class RssMcpApp extends LitElement {
     }
   }
 
-  private async handleUpdateFeedToken(e: CustomEvent<{ token: string }>) {
+  private async handleUpdateFeedToken(
+    e: CustomEvent<{ token: string; onSettled?: (ok: boolean) => void }>,
+  ) {
     try {
       const res = await api.updateFeedToken(e.detail.token);
       this.securitySettings = {
@@ -1751,12 +1658,16 @@ export class RssMcpApp extends LitElement {
       const { channels } = await api.listChannels();
       this.channels = channels;
       this.showSnackbar(t('toast.updatedFeed'));
+      e.detail.onSettled?.(true);
     } catch (err) {
+      e.detail.onSettled?.(false);
       this.handleApiError(err);
     }
   }
 
-  private async handleToggleMcpToken(e: CustomEvent<{ enabled: boolean }>) {
+  private async handleToggleMcpToken(
+    e: CustomEvent<{ enabled: boolean; onSettled?: (ok: boolean) => void }>,
+  ) {
     try {
       const res = await api.setMcpTokenEnabled(e.detail.enabled);
       this.securitySettings = {
@@ -1765,7 +1676,9 @@ export class RssMcpApp extends LitElement {
         mcp_token_enabled: res.enabled,
       };
       this.showSnackbar(res.enabled ? t('toast.mcpEnabled') : t('toast.mcpDisabled'));
+      e.detail.onSettled?.(true);
     } catch (err) {
+      e.detail.onSettled?.(false);
       this.handleApiError(err);
     }
   }
@@ -2171,6 +2084,9 @@ export class RssMcpApp extends LitElement {
                             ${ch.title}
                           </button>
                           <span class="row-slug" title=${ch.slug}>${ch.slug}</span>
+                          <span class="row-updated-inline">
+                            · ${ch.status === 'archived' ? '-' : formatRelativeTime(ch.last_published_at)}
+                          </span>
                         </div>
                         <p class="row-desc">${ch.description}</p>
                         ${ch.tags.length > 0
@@ -2250,9 +2166,11 @@ export class RssMcpApp extends LitElement {
                               <md-icon-button
                                 aria-label=${t('channels.copyRss')}
                                 title=${t('channels.copyRss')}
-                                @click=${() => this.handleCopy('RSS', ch.feed_url)}
+                                @click=${() => this.handleCopy('RSS', ch.feed_url, `rss:${ch.slug}`)}
                               >
-                                <md-icon aria-hidden="true">rss_feed</md-icon>
+                                <md-icon aria-hidden="true">
+                                  ${this.copiedKey === `rss:${ch.slug}` ? 'check' : 'rss_feed'}
+                                </md-icon>
                               </md-icon-button>
                               <md-icon-button
                                 class="archive-icon-btn"
@@ -2279,7 +2197,7 @@ export class RssMcpApp extends LitElement {
   render() {
     if (this.authLoading) {
       return html`
-        <div style="min-height:100dvh;display:grid;place-items:center;">
+        <div class="auth-loading">
           <md-circular-progress indeterminate aria-label=${t('common.loading')}></md-circular-progress>
         </div>
       `;
@@ -2352,6 +2270,7 @@ export class RssMcpApp extends LitElement {
 
     return html`
       <div
+        class="app-shell ${this.darkTheme ? 'is-dark' : ''}"
         @copy-text=${(e: CustomEvent<{ label: string; text: string }>) =>
           this.handleCopy(e.detail.label, e.detail.text)}
         @create-channel=${this.handleCreateChannel}
@@ -2406,86 +2325,17 @@ export class RssMcpApp extends LitElement {
                 <circle cx="5" cy="19" r="1.4" fill="var(--md-sys-color-primary)" />
               </g>
             </svg>
-            <span class="brand-badge">
-              <span class="badge-rss">RSS</span>
-              <span class="badge-mcp">
-                <span class="badge-dot" aria-hidden="true"></span>
-                MCP
-              </span>
-            </span>
+            <rss-brand-badge></rss-brand-badge>
           </button>
 
           <div class="top-right">
-            <md-icon-button
-              aria-label=${t('theme.switchLang')}
-              title=${t('theme.switchLang')}
-              @click=${() => toggleLocale()}
-            >
-              <md-icon aria-hidden="true">translate</md-icon>
-            </md-icon-button>
-
-            <div class="theme-picker-wrap">
-              <md-icon-button
-                aria-label=${t('theme.palette')}
-                aria-expanded=${String(this.themePickerOpen)}
-                title=${t('theme.palette')}
-                @click=${(e: Event) => {
-                  e.stopPropagation();
-                  this.themePickerOpen = !this.themePickerOpen;
-                }}
-              >
-                <md-icon aria-hidden="true">palette</md-icon>
-              </md-icon-button>
-
-              ${this.themePickerOpen
-                ? html`
-                    <div class="theme-popover" role="dialog" aria-label=${t('theme.paletteTitle')}>
-                      <div class="theme-popover-title">${t('theme.paletteTitle')}</div>
-                      <div class="swatch-grid">
-                        ${SEED_PRESETS.map(
-                          (preset) => html`
-                            <button
-                              type="button"
-                              class="swatch-btn ${this.seedColor === preset.hex ? 'active' : ''}"
-                              style="background: ${preset.hex}"
-                              aria-label=${t(preset.nameKey)}
-                              title=${t(preset.nameKey)}
-                              @click=${() => this.applySeedColor(preset.hex)}
-                            >
-                              ${this.seedColor === preset.hex
-                                ? html`<md-icon aria-hidden="true">check</md-icon>`
-                                : null}
-                            </button>
-                          `,
-                        )}
-                      </div>
-                      <div class="custom-color-row">
-                        <label class="custom-color-label">
-                          <input
-                            class="custom-color-input"
-                            type="color"
-                            aria-label=${t('theme.customColor')}
-                            .value=${this.seedColor}
-                            @input=${(e: Event) =>
-                              this.applySeedColor((e.target as HTMLInputElement).value)}
-                          />
-                          <span>${t('common.custom')}</span>
-                        </label>
-                        <span class="seed-hex">${this.seedColor}</span>
-                      </div>
-                    </div>
-                  `
-                : null}
-            </div>
-
-            <md-icon-button
-              aria-label=${this.darkTheme ? t('theme.toLight') : t('theme.toDark')}
-              aria-pressed=${String(this.darkTheme)}
-              title=${this.darkTheme ? t('theme.toLight') : t('theme.toDark')}
-              @click=${() => this.applyTheme(!this.darkTheme)}
-            >
-              <md-icon aria-hidden="true">${this.darkTheme ? 'light_mode' : 'dark_mode'}</md-icon>
-            </md-icon-button>
+            <rss-theme-toolbar
+              .darkTheme=${this.darkTheme}
+              .seedColor=${this.seedColor}
+              @toggle-theme=${() => this.applyTheme(!this.darkTheme)}
+              @change-seed-color=${(e: CustomEvent<{ hex: string }>) =>
+                this.applySeedColor(e.detail.hex)}
+            ></rss-theme-toolbar>
             <md-icon-button
               aria-label=${t('theme.logout')}
               title=${t('theme.logout')}
@@ -2510,6 +2360,15 @@ export class RssMcpApp extends LitElement {
             ${this.section === 'channels'
               ? selectedChannel
                 ? html`
+                    ${this.detailLoadingSlug === selectedChannel.slug
+                      ? html`
+                          <md-linear-progress
+                            class="detail-progress"
+                            indeterminate
+                            aria-label=${t('common.loading')}
+                          ></md-linear-progress>
+                        `
+                      : null}
                     <rss-channel-detail-view
                       .channel=${selectedChannel}
                       .revisions=${this.revisionsBySlug[selectedChannel.slug] ?? []}
@@ -2550,7 +2409,7 @@ export class RssMcpApp extends LitElement {
               class="danger-btn"
               @click=${() => {
                 if (this.pendingArchiveChannel) {
-                  this.setChannelStatusBySlug(this.pendingArchiveChannel.slug, 'archived');
+                  void this.setChannelStatusBySlug(this.pendingArchiveChannel.slug, 'archived');
                 }
                 this.pendingArchiveChannel = null;
                 this.rowArchiveDialog?.close();

@@ -2,7 +2,7 @@ import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { DEFAULT_SEED_COLOR, SEED_PRESETS } from '../styles/dynamic-theme';
 import { LocaleController, t, toggleLocale } from '../i18n';
-import { sharedFormStyles } from '../styles/shared';
+import { sharedReducedMotionStyles } from '../styles/shared';
 
 /** Locale switch + seed-color popover + dark/light toggle. Emits `change-seed-color` and `toggle-theme`. */
 @customElement('rss-theme-toolbar')
@@ -29,8 +29,14 @@ export class RssThemeToolbar extends LitElement {
   };
 
   static styles = [
-    sharedFormStyles,
+    sharedReducedMotionStyles,
     css`
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
       :host {
         display: inline-flex;
       }

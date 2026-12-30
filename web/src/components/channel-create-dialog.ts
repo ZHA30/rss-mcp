@@ -4,6 +4,7 @@ import type { MdDialog } from '@material/web/dialog/dialog.js';
 import type { CreateChannelPayload } from '../types';
 import { MAX_CHANNEL_INSTRUCTIONS } from '../format';
 import { LocaleController, t } from '../i18n';
+import { isSafeHttpUrl } from '../validation';
 
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
 
@@ -165,10 +166,6 @@ export class RssChannelCreateDialog extends LitElement {
       --md-circular-progress-active-indicator-width: 14;
     }
 
-    .mono {
-      font-family: var(--md-ref-typeface-mono);
-    }
-
     .dialog-actions {
       display: flex;
       align-items: center;
@@ -212,16 +209,6 @@ export class RssChannelCreateDialog extends LitElement {
     this.dialogEl?.show();
   }
 
-  private validateUrl(raw: string): boolean {
-    if (!raw.trim()) return true;
-    try {
-      const u = new URL(raw.trim());
-      return u.protocol === 'http:' || u.protocol === 'https:';
-    } catch {
-      return false;
-    }
-  }
-
   private handleSubmit(e: Event) {
     e.preventDefault();
     void this.handleCreate();
@@ -259,10 +246,10 @@ export class RssChannelCreateDialog extends LitElement {
       errs.language = t('create.errLang');
     }
 
-    if (!this.validateUrl(this.siteUrl)) {
+    if (this.siteUrl.trim() && !isSafeHttpUrl(this.siteUrl.trim())) {
       errs.siteUrl = t('create.errUrl');
     }
-    if (!this.validateUrl(this.imageUrl)) {
+    if (this.imageUrl.trim() && !isSafeHttpUrl(this.imageUrl.trim())) {
       errs.imageUrl = t('create.errUrl');
     }
 

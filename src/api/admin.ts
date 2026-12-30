@@ -122,6 +122,26 @@ function serializeRevision(rev: RevisionRecord) {
   };
 }
 
+const KNOWN_ADMIN_ERROR_STATUS: Record<string, 400 | 401 | 403> = {
+  ALREADY_INITIALIZED: 403,
+  INVALID_CURRENT_PASSWORD: 401,
+  INVALID_USERNAME: 400,
+  INVALID_PASSWORD: 400,
+  INVALID_TOKEN: 400,
+  NOT_INITIALIZED: 400,
+};
+
+function handleKnownAdminError(c: Context, err: unknown, contextLabel: string) {
+  const code = err instanceof Error ? err.message : '';
+  const status = KNOWN_ADMIN_ERROR_STATUS[code];
+  if (status) {
+    const message = code === 'ALREADY_INITIALIZED' ? 'Already initialized' : code;
+    return c.json({ error: message, code }, status);
+  }
+  console.error(`Unhandled admin ${contextLabel} error`, err);
+  return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
+}
+
 function handleDbError(c: Context, err: unknown) {
   if (err instanceof DbError) {
     const status =
@@ -257,11 +277,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         { 'Set-Cookie': buildSessionCookieHeader(token, c.req.url) },
       );
     } catch (err) {
-      const code = err instanceof Error ? err.message : 'SETUP_FAILED';
-      if (code === 'ALREADY_INITIALIZED') {
-        return c.json({ error: 'Already initialized', code }, 403);
-      }
-      return c.json({ error: code, code }, 400);
+      return handleKnownAdminError(c, err, 'setup');
     }
   });
 
@@ -559,7 +575,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       const res = await updateManagedFeedToken(c.env.DB, token);
       return c.json(res);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : 'INVALID_TOKEN' }, 400);
+      return handleKnownAdminError(c, err, 'feed-token');
     }
   });
 
@@ -591,9 +607,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         { 'Set-Cookie': buildSessionCookieHeader(token, c.req.url) },
       );
     } catch (err) {
-      const code = err instanceof Error ? err.message : 'UPDATE_FAILED';
-      const status = code === 'INVALID_CURRENT_PASSWORD' ? 401 : 400;
-      return c.json({ error: code, code }, status);
+      return handleKnownAdminError(c, err, 'account');
     }
   });
 

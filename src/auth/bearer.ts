@@ -81,7 +81,13 @@ export const bearerAuthMiddleware = createMiddleware<{ Bindings: Env }>(async (c
 
   // 1. OAuth 2.1 access token
   if (rawToken.startsWith('oa_at_')) {
-    const ok = await verifyOAuthAccessToken(c.env.DB, rawToken);
+    let waitUntil: ((p: Promise<unknown>) => void) | undefined;
+    try {
+      waitUntil = c.executionCtx.waitUntil.bind(c.executionCtx);
+    } catch {
+      // Hono throws if executionCtx is absent (e.g. in unit tests)
+    }
+    const ok = await verifyOAuthAccessToken(c.env.DB, rawToken, waitUntil);
     if (ok) {
       await next();
       return;

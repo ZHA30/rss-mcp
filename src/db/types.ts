@@ -1,5 +1,28 @@
 export type ChannelStatus = 'active' | 'paused' | 'archived';
 
+export type DbErrorCode =
+  | 'INVALID_SLUG'
+  | 'INVALID_INPUT'
+  | 'CHANNEL_NOT_FOUND'
+  | 'CHANNEL_NOT_ACTIVE'
+  | 'CHANNEL_ARCHIVED'
+  | 'ITEM_NOT_FOUND'
+  | 'REVISION_NOT_FOUND'
+  | 'CONFLICT'
+  | 'INVALID_ROLLBACK';
+
+export class DbError extends Error {
+  readonly code: DbErrorCode;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: DbErrorCode, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'DbError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
 export type ItemContentFormat = 'md' | 'html';
 
 export interface ItemEnclosure {

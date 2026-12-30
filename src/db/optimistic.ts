@@ -1,4 +1,4 @@
-import { DbError } from './channels.js';
+import { DbError } from './types.js';
 
 const RETRY_BASE_DELAY_MS = 10;
 const RETRY_MAX_DELAY_MS = 40;
@@ -16,9 +16,14 @@ function conflictError(slug: string, expectedVersion: number): DbError {
 }
 
 /**
- * Runs a D1 batch guarded by optimistic locking. The statement at
- * `channelUpdateIndex` must be an `UPDATE channels ... WHERE version = ?`; zero
- * changes (or a revisions UNIQUE violation) means a concurrent writer won.
+ * Runs a D1 batch guarded by optimistic locking.
+ * - Preceding item write statements should include an
+ *   `EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)` guard so
+ *   they are no-ops if a concurrent writer has already advanced `channels.version`.
+ * - The statement at `channelUpdateIndex` must be an
+ *   `UPDATE channels ... WHERE slug = ? AND version = ?`; zero changes (or a
+ *   `revisions (channel_slug, version)` UNIQUE violation) means a concurrent
+ *   writer won and throws `DbError('CONFLICT')`.
  */
 export async function executeOptimisticBatch(
   db: D1Database,
@@ -43,8 +48,8 @@ export async function executeOptimisticBatch(
 }
 
 function backoffDelayMs(attempt: number): number {
-  const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** attempt);
-  return RETRY_BASE_DELAY_MS + Math.random() * (ceiling - RETRY_BASE_DELAY_MS);
+  const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** (attempt + 1));
+  return RETRY_BASE_DELAY_MS + Math.floor(Math.random() * (ceiling - RETRY_BASE_DELAY_MS));
 }
 
 export async function withOptimisticRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {

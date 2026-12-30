@@ -41,6 +41,10 @@ export class RssGlobalInstructionsView extends LitElement {
       letter-spacing: -0.02em;
     }
 
+    h1:lang(zh-CN) {
+      letter-spacing: 0;
+    }
+
     .meta-group {
       display: inline-flex;
       align-items: center;
@@ -101,7 +105,7 @@ export class RssGlobalInstructionsView extends LitElement {
       width: 100%;
       --md-outlined-text-field-input-text-font: var(--md-ref-typeface-mono);
       --md-outlined-text-field-input-text-size: 13px;
-      --md-outlined-text-field-input-text-line-height: 21px;
+      --md-outlined-text-field-input-text-line-height: 22px;
     }
 
     .actions {
@@ -167,12 +171,45 @@ export class RssGlobalInstructionsView extends LitElement {
       font-weight: 600;
     }
 
+    .quota-pill.quota-warn {
+      border-color: transparent;
+      background: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
+      --md-circular-progress-active-indicator-color: var(--md-sys-color-tertiary);
+    }
+
+    .quota-pill.quota-danger {
+      border-color: transparent;
+      background: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
+      --md-circular-progress-active-indicator-color: var(--md-sys-color-error);
+    }
+
     .right-actions {
       display: flex;
       align-items: center;
       gap: 10px;
     }
   `;
+
+  connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener('keydown', this.handleKeydown);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener('keydown', this.handleKeydown);
+    super.disconnectedCallback();
+  }
+
+  private handleKeydown = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (this.isDirty && this.draft.trim().length > 0 && this.draft.trim().length <= this.model.max_length) {
+        this.handleSave();
+      }
+    }
+  };
 
   protected willUpdate(changed: PropertyValues<this>) {
     if (changed.has('model') && this.model) {
@@ -259,7 +296,7 @@ export class RssGlobalInstructionsView extends LitElement {
               <md-icon slot="icon" aria-hidden="true">delete_sweep</md-icon>
               ${t('common.clear')}
             </md-outlined-button>
-            <span class="quota-pill">
+            <span class="quota-pill ${ratio > 0.95 ? 'quota-danger' : ratio > 0.85 ? 'quota-warn' : ''}">
               <span class="quota-ring">
                 <md-circular-progress
                   aria-label="${currentLen} / ${maxLen}"
