@@ -44,6 +44,12 @@ export const getChannelShape = {
     .describe(
       'Whether to include full raw before/after revision diffs (default false; compact summaries are returned by default).',
     ),
+  include_stats: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether to include channel item statistics (last 7 days count and top source domains, default false).',
+    ),
 };
 
 // 3) upsert_channel
@@ -97,7 +103,9 @@ export const upsertChannelShape = {
     .max(10080)
     .nullable()
     .optional()
-    .describe('Optional feed cache TTL in minutes (integer 1-10080, pass null to clear; renders RSS <ttl>).'),
+    .describe(
+      'Optional refresh/maintenance interval in minutes (integer 1-10080, pass null to clear). Renders RSS <ttl> and serves as the suggested refresh/maintenance cadence for agents.',
+    ),
   instructions: z
     .string()
     .trim()
@@ -316,6 +324,45 @@ export const setGlobalInstructionsShape = {
     .describe(
       'Global editorial instructions in Markdown (1-8000 chars) applied across all channels, or null to clear. Channel-level instructions override global instructions where they conflict.',
     ),
+};
+
+// 11) get_started
+export const getStartedShape = {};
+
+// 12) acquire_lease
+export const acquireLeaseShape = {
+  channel: z.string().trim().min(1).describe('Channel slug identifier.'),
+  holder: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .describe('Identifier for the agent/run acquiring the lease (1-128 chars).'),
+  ttl_seconds: z
+    .number()
+    .int()
+    .min(30)
+    .max(3600)
+    .optional()
+    .describe('Optional lease duration in seconds (integer 30-3600, default 300).'),
+};
+
+// 13) release_lease
+export const releaseLeaseShape = {
+  channel: z.string().trim().min(1).describe('Channel slug identifier.'),
+  lease_token: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('Lease token returned by acquire_lease (provide lease_token or holder).'),
+  holder: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe('Holder identifier used when acquiring the lease (provide lease_token or holder).'),
 };
 
 /**

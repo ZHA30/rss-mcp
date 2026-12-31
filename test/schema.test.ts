@@ -25,7 +25,9 @@ it('provisions tables and indexes on the first database-backed request without m
   expect(statusRes.status).toBe(200);
   expect(await statusRes.json()).toEqual({ initialized: false, authenticated: false });
   expect(await schemaObjects()).toEqual([
+    'channel_leases',
     'channels',
+    'idx_channel_leases_expires',
     'idx_channels_status',
     'idx_items_channel_pub',
     'idx_oauth_codes_expires',

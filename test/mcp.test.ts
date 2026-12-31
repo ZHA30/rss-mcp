@@ -138,7 +138,7 @@ describe('HTTP health and MCP auth', () => {
 });
 
 describe('MCP tools, resources, and end-to-end feed serving', () => {
-  it('lists all 10 tools with expected annotations and guardrail description', async () => {
+  it('lists all 13 tools with expected annotations and guardrail description', async () => {
     const { status, body } = await mcpRequest<{
       tools: Array<{
         name: string;
@@ -151,12 +151,15 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     const tools = body.result!.tools;
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
+      'acquire_lease',
       'delete_items',
       'get_channel',
       'get_global_instructions',
+      'get_started',
       'list_channels',
       'list_items',
       'publish_items',
+      'release_lease',
       'rollback_channel',
       'set_channel_status',
       'set_global_instructions',
@@ -164,6 +167,24 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     ]);
 
     const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get('get_started')?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get('acquire_lease')?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get('release_lease')?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
     expect(byName.get('list_channels')?.annotations).toEqual({
       readOnlyHint: true,
       destructiveHint: false,
@@ -229,10 +250,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       idempotentHint: true,
       openWorldHint: false,
     });
-    expect(publishTool?.description).toContain('call list_channels');
-    expect(publishTool?.description).toContain('get_channel');
-    expect(publishTool?.description).toContain('known_global_version');
-    expect(publishTool?.description).toContain('Do not invent channels here');
+    expect(publishTool?.description).toContain('per-item action');
+    expect(publishTool?.description).toContain('published_at_source');
+    expect(publishTool?.description).toContain('version_tag');
+    expect(publishTool?.description).not.toContain('call list_channels');
+    expect(publishTool?.description).not.toContain('known_global_version');
   });
 
   it('supports channel creation, resources/read, publishing, item listing, rollback, and status lifecycle', async () => {
@@ -1811,5 +1833,204 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(svgRes.status).toBe(200);
     expect(svgRes.headers.get('Content-Type')).toBe('image/svg+xml; charset=utf-8');
     expect(await svgRes.text()).toContain('<svg');
+  });
+
+  it('supports get_started onboarding summary', async () => {
+    const res = await callTool<{
+      server_version: string;
+      workflow: string;
+      ttl_semantics: string;
+      global_instructions: { configured: boolean; version: number };
+      channels_count: number;
+      opml_url: string;
+    }>('get_started', {});
+
+    expect(res.isError).toBe(false);
+    expect(res.data.server_version).toBe('0.1.0');
+    expect(res.data.workflow).toContain('acquire_lease');
+    expect(res.data.ttl_semantics).toContain('minutes');
+    expect(typeof res.data.channels_count).toBe('number');
+    expect(res.data.global_instructions).toHaveProperty('version');
+    expect(res.data.opml_url).toContain('/opml.xml');
+  });
+
+  it('supports cooperative channel run leases (acquire, renew, conflict, release, expiry takeover)', async () => {
+    await callTool('upsert_channel', {
+      channel: 'lease-feed',
+      title: 'Lease Feed',
+      description: 'Testing run leases',
+      max_items: 10,
+      language: 'en-US',
+      tags: ['test'],
+    });
+
+    const acq1 = await callTool<{
+      acquired: boolean;
+      lease: { channel_slug: string; holder: string; lease_token: string; expires_at: string };
+    }>('acquire_lease', {
+      channel: 'lease-feed',
+      holder: 'agent-a',
+      ttl_seconds: 120,
+    });
+    expect(acq1.isError).toBe(false);
+    expect(acq1.data.acquired).toBe(true);
+    expect(acq1.data.lease.holder).toBe('agent-a');
+    const tokenA = acq1.data.lease.lease_token;
+
+    // Different holder hits conflict without exposing lease_token
+    const conflict = await callTool<{
+      acquired: boolean;
+      conflict: { holder: string; expires_at: string; lease_token?: string };
+    }>('acquire_lease', {
+      channel: 'lease-feed',
+      holder: 'agent-b',
+      ttl_seconds: 120,
+    });
+    expect(conflict.isError).toBe(false);
+    expect(conflict.data.acquired).toBe(false);
+    expect(conflict.data.conflict.holder).toBe('agent-a');
+    expect(conflict.data.conflict.lease_token).toBeUndefined();
+
+    // Same holder renews lease
+    const renew = await callTool<{
+      acquired: boolean;
+      lease: { holder: string; lease_token: string };
+    }>('acquire_lease', {
+      channel: 'lease-feed',
+      holder: 'agent-a',
+      ttl_seconds: 180,
+    });
+    expect(renew.isError).toBe(false);
+    expect(renew.data.acquired).toBe(true);
+    const renewedToken = renew.data.lease.lease_token;
+    expect(renewedToken).not.toBe(tokenA);
+
+    // Release with wrong token fails with holder_mismatch
+    const mismatch = await callTool<{
+      released: boolean;
+      reason: string;
+    }>('release_lease', {
+      channel: 'lease-feed',
+      lease_token: 'wrong-token',
+    });
+    expect(mismatch.isError).toBe(false);
+    expect(mismatch.data.released).toBe(false);
+    expect(mismatch.data.reason).toBe('holder_mismatch');
+
+    // Expire lease in DB so agent-b can take over
+    await env.DB.prepare(
+      "UPDATE channel_leases SET expires_at = '2000-01-01T00:00:00.000Z' WHERE channel_slug = ?",
+    )
+      .bind('lease-feed')
+      .run();
+
+    const takeover = await callTool<{
+      acquired: boolean;
+      lease: { holder: string; lease_token: string };
+    }>('acquire_lease', {
+      channel: 'lease-feed',
+      holder: 'agent-b',
+      ttl_seconds: 60,
+    });
+    expect(takeover.isError).toBe(false);
+    expect(takeover.data.acquired).toBe(true);
+    expect(takeover.data.lease.holder).toBe('agent-b');
+
+    // Release with valid lease_token succeeds
+    const rel = await callTool<{
+      released: boolean;
+      reason: string;
+    }>('release_lease', {
+      channel: 'lease-feed',
+      lease_token: takeover.data.lease.lease_token,
+    });
+    expect(rel.isError).toBe(false);
+    expect(rel.data.released).toBe(true);
+    expect(rel.data.reason).toBe('released');
+
+    // Releasing again returns not_found
+    const relAgain = await callTool<{
+      released: boolean;
+      reason: string;
+    }>('release_lease', {
+      channel: 'lease-feed',
+      holder: 'agent-b',
+    });
+    expect(relAgain.isError).toBe(false);
+    expect(relAgain.data.released).toBe(false);
+    expect(relAgain.data.reason).toBe('not_found');
+  });
+
+  it('returns channel stats when get_channel is called with include_stats: true', async () => {
+    await callTool('upsert_channel', {
+      channel: 'stats-feed',
+      title: 'Stats Feed',
+      description: 'Testing channel stats',
+      max_items: 20,
+      language: 'en-US',
+      tags: ['stats'],
+    });
+
+    const recent1 = new Date(Date.now() - 1 * 86_400_000).toISOString();
+    const recent2 = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    const recent3 = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const oldItem = new Date(Date.now() - 14 * 86_400_000).toISOString();
+
+    await callTool('publish_items', {
+      channel: 'stats-feed',
+      items: [
+        {
+          guid: 's1',
+          title: 'Item 1',
+          link: 'https://www.example.com/a',
+          content_md: 'One',
+          published_at: recent1,
+        },
+        {
+          guid: 's2',
+          title: 'Item 2',
+          link: 'https://example.com/b',
+          content_md: 'Two',
+          published_at: recent2,
+        },
+        {
+          guid: 's3',
+          title: 'Item 3',
+          link: 'https://news.ycombinator.com/item?id=1',
+          content_md: 'Three',
+          published_at: recent3,
+        },
+        {
+          guid: 's4',
+          title: 'Old Item',
+          link: 'https://old.example.org/post',
+          content_md: 'Four',
+          published_at: oldItem,
+        },
+      ],
+    });
+
+    const ch = await callTool<{
+      stats?: {
+        window_days: number;
+        total_items: number;
+        recent_items_count: number;
+        source_domains: Array<{ domain: string; count: number }>;
+      };
+    }>('get_channel', {
+      channel: 'stats-feed',
+      include_stats: true,
+    });
+
+    expect(ch.isError).toBe(false);
+    expect(ch.data.stats).toEqual({
+      window_days: 7,
+      total_items: 4,
+      recent_items_count: 3,
+      source_domains: [
+        { domain: 'example.com', count: 2 },
+        { domain: 'news.ycombinator.com', count: 1 },
+      ],
+    });
   });
 });

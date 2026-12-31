@@ -804,3 +804,58 @@ export async function deleteItem(
     deleted: result.deleted[0]!,
   };
 }
+
+export interface ChannelDomainStat {
+  domain: string;
+  count: number;
+}
+
+export interface ChannelStats {
+  window_days: number;
+  total_items: number;
+  recent_items_count: number;
+  source_domains: ChannelDomainStat[];
+}
+
+export async function getChannelStats(
+  db: D1Database,
+  slug: string,
+  windowDays = 7,
+): Promise<ChannelStats> {
+  const cutoff = new Date(Date.now() - windowDays * 86_400_000).toISOString();
+  const { results } = await db
+    .prepare('SELECT link, published_at FROM items WHERE channel_slug = ?')
+    .bind(slug)
+    .all<{ link: string | null; published_at: string }>();
+
+  let recentItemsCount = 0;
+  const domainCounts = new Map<string, number>();
+
+  for (const row of results) {
+    if (row.published_at >= cutoff) {
+      recentItemsCount++;
+      if (row.link) {
+        try {
+          const domain = new URL(row.link).hostname.toLowerCase().replace(/^www\./, '');
+          if (domain) {
+            domainCounts.set(domain, (domainCounts.get(domain) ?? 0) + 1);
+          }
+        } catch {
+          // Ignore malformed URLs
+        }
+      }
+    }
+  }
+
+  const sourceDomains = Array.from(domainCounts.entries())
+    .map(([domain, count]) => ({ domain, count }))
+    .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.domain.localeCompare(b.domain)))
+    .slice(0, 20);
+
+  return {
+    window_days: windowDays,
+    total_items: results.length,
+    recent_items_count: recentItemsCount,
+    source_domains: sourceDomains,
+  };
+}

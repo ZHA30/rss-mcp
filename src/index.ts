@@ -12,6 +12,7 @@ import {
   purgeExpiredArchivedChannels,
 } from './db/channels';
 import { listItems } from './db/items';
+import { cleanupExpiredLeases } from './db/leases';
 import { ensureSchema } from './db/schema';
 import { renderRssXml } from './feed/rss';
 import { renderJsonFeed } from './feed/json-feed';
@@ -207,6 +208,7 @@ export default {
     const [purged] = await Promise.all([
       purgeExpiredArchivedChannels(env.DB),
       purgeExpiredOAuthRecords(env.DB),
+      cleanupExpiredLeases(env.DB),
     ]);
     if (purged.length > 0) {
       console.log(`Purged ${purged.length} expired archived channel(s): ${purged.join(', ')}`);

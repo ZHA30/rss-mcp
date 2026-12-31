@@ -128,3 +128,15 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_refresh_exp ON oauth_tokens(refresh_expires_at);
+
+-- 8. Channel Run Leases (cooperative multi-agent maintenance lock)
+CREATE TABLE IF NOT EXISTS channel_leases (
+  channel_slug TEXT PRIMARY KEY,
+  holder       TEXT NOT NULL,
+  lease_token  TEXT NOT NULL,
+  acquired_at  TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  FOREIGN KEY (channel_slug) REFERENCES channels(slug) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_leases_expires ON channel_leases(expires_at);
