@@ -456,6 +456,67 @@ export class RssChannelDetailView extends LitElement {
       color: var(--md-sys-color-on-surface);
     }
 
+    .rev-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .rev-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font: var(--md-sys-typescale-label-small);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .rev-badge--add {
+      background: color-mix(in srgb, #2e7d32 18%, var(--md-sys-color-surface-container-high));
+      color: #81c784;
+    }
+
+    @media (prefers-color-scheme: light) {
+      .rev-badge--add {
+        background: color-mix(in srgb, #2e7d32 14%, transparent);
+        color: #1b5e20;
+      }
+    }
+
+    .rev-badge--update {
+      background: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+    }
+
+    .rev-badge--delete {
+      background: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
+    }
+
+    .rev-badge--muted {
+      background: var(--md-sys-color-surface-container-highest);
+      color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .rev-titles {
+      font: var(--md-sys-typescale-body-small);
+      color: var(--md-sys-color-on-surface-variant);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+
+    .rev-status-flow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font: var(--md-sys-typescale-body-small);
+      color: var(--md-sys-color-on-surface);
+    }
+
     .rev-fields {
       display: flex;
       flex-wrap: wrap;
@@ -1013,6 +1074,136 @@ export class RssChannelDetailView extends LitElement {
     `;
   }
 
+  private formatStatusLabel(status: ChannelStatus): string {
+    if (status === 'active') return t('channels.filterActive');
+    if (status === 'paused') return t('channels.filterPaused');
+    return t('channels.filterArchived');
+  }
+
+  private formatChannelField(field: string): string {
+    const keyMap: Record<string, Parameters<typeof t>[0]> = {
+      title: 'rev.field.title',
+      description: 'rev.field.description',
+      tags: 'rev.field.tags',
+      site_url: 'rev.field.site_url',
+      image_url: 'rev.field.image_url',
+      ttl: 'rev.field.ttl',
+      instructions: 'rev.field.instructions',
+      language: 'rev.field.language',
+      max_items: 'rev.field.max_items',
+      status: 'rev.field.status',
+    };
+    const key = keyMap[field];
+    return key ? t(key) : field;
+  }
+
+  private renderItemCountBadges(counts: NonNullable<RevisionItem['item_counts']>) {
+    const badges = [];
+    if (counts.inserted > 0) {
+      badges.push(
+        html`<span class="rev-badge rev-badge--add">${t('rev.inserted', { n: counts.inserted })}</span>`,
+      );
+    }
+    if (counts.updated > 0) {
+      badges.push(
+        html`<span class="rev-badge rev-badge--update">${t('rev.updated', { n: counts.updated })}</span>`,
+      );
+    }
+    if (counts.deleted > 0) {
+      badges.push(
+        html`<span class="rev-badge rev-badge--delete">${t('rev.deleted', { n: counts.deleted })}</span>`,
+      );
+    }
+    if (counts.pruned > 0) {
+      badges.push(
+        html`<span class="rev-badge rev-badge--muted">${t('rev.pruned', { n: counts.pruned })}</span>`,
+      );
+    }
+    return badges;
+  }
+
+  private renderTitlePreview(rev: RevisionItem) {
+    const titles = rev.item_titles;
+    if (!titles || titles.length === 0) return null;
+    const c = rev.item_counts;
+    const total = c ? c.inserted + c.updated + c.deleted + c.pruned : titles.length;
+    const formatted = titles.map((title) => `「${title}」`).join(' · ');
+    const remaining = total - titles.length;
+    return html`
+      <div class="rev-titles">
+        ${formatted}${remaining > 0 ? ` ${t('rev.moreItems', { n: remaining })}` : ''}
+      </div>
+    `;
+  }
+
+  private renderRevisionSummary(rev: RevisionItem) {
+    if (rev.action === 'create_channel') {
+      return html`<div class="rev-summary">${t('rev.created')}</div>`;
+    }
+
+    if (rev.action === 'set_status' && rev.status_change) {
+      return html`
+        <div class="rev-status-flow">
+          <span class="rev-badge rev-badge--muted">
+            ${this.formatStatusLabel(rev.status_change.from)}
+          </span>
+          <span aria-hidden="true">→</span>
+          <span class="rev-badge rev-badge--update">
+            ${this.formatStatusLabel(rev.status_change.to)}
+          </span>
+        </div>
+      `;
+    }
+
+    if (rev.action === 'update_channel' && rev.channel_fields?.length) {
+      const visibleFields = rev.channel_fields.filter(
+        (f) => f !== 'previous_status' && f !== 'archived_at',
+      );
+      return html`
+        <div class="rev-badges">
+          ${visibleFields.map((f) => html`<span class="tag-pill">${this.formatChannelField(f)}</span>`)}
+          ${rev.item_counts?.pruned
+            ? html`<span class="rev-badge rev-badge--muted">
+                ${t('rev.pruned', { n: rev.item_counts.pruned })}
+              </span>`
+            : null}
+        </div>
+      `;
+    }
+
+    if (rev.action === 'publish_items' || rev.action === 'delete_item') {
+      if (rev.item_counts) {
+        return html`
+          <div class="rev-badges">${this.renderItemCountBadges(rev.item_counts)}</div>
+          ${this.renderTitlePreview(rev)}
+        `;
+      }
+    }
+
+    if (rev.action === 'rollback') {
+      const hasBadges =
+        rev.item_counts &&
+        rev.item_counts.inserted +
+          rev.item_counts.updated +
+          rev.item_counts.deleted +
+          rev.item_counts.pruned >
+          0;
+      return html`
+        <div class="rev-badges">
+          ${rev.rolled_back_to !== undefined
+            ? html`<span class="rev-badge rev-badge--update">
+                ${t('rev.rolledBackTo', { version: rev.rolled_back_to })}
+              </span>`
+            : null}
+          ${hasBadges && rev.item_counts ? this.renderItemCountBadges(rev.item_counts) : null}
+        </div>
+        ${this.renderTitlePreview(rev)}
+      `;
+    }
+
+    return html`<div class="rev-summary">${rev.summary}</div>`;
+  }
+
   render() {
     const isArchived = this.channel.status === 'archived';
     const shrinkPruneCount =
@@ -1354,16 +1545,7 @@ export class RssChannelDetailView extends LitElement {
                                             ${formatRelativeTime(rev.created_at)}
                                           </span>
                                         </div>
-                                        <div class="rev-summary">${rev.summary}</div>
-                                        ${rev.channel_fields?.length
-                                          ? html`
-                                              <div class="rev-fields">
-                                                ${rev.channel_fields.map(
-                                                  (f) => html`<span class="tag-pill">${f}</span>`,
-                                                )}
-                                              </div>
-                                            `
-                                          : null}
+                                        ${this.renderRevisionSummary(rev)}
                                       </div>
                                     </div>
 

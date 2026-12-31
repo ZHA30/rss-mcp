@@ -102,13 +102,48 @@ function serializeRevision(rev: RevisionRecord) {
   let restored = 0;
   let reverted = 0;
   let deleted = 0;
+  let fwdInserted = 0;
+  let fwdUpdated = 0;
+  let fwdDeleted = 0;
+  let fwdPruned = 0;
+  const primaryTitles: string[] = [];
+  const prunedTitles: string[] = [];
+
   if (rev.diff.items) {
     for (const item of rev.diff.items) {
-      if (item.op === 'insert') deleted++;
-      else if (item.op === 'delete' || item.op === 'prune') restored++;
-      else if (item.op === 'update') reverted++;
+      if (item.op === 'insert') {
+        deleted++;
+        fwdInserted++;
+      } else if (item.op === 'delete') {
+        restored++;
+        fwdDeleted++;
+      } else if (item.op === 'prune') {
+        restored++;
+        fwdPruned++;
+      } else if (item.op === 'update') {
+        reverted++;
+        fwdUpdated++;
+      }
+
+      const title = (item.after?.title ?? item.before?.title ?? '').trim();
+      if (title) {
+        if (item.op === 'prune') {
+          if (prunedTitles.length < 2) prunedTitles.push(title);
+        } else if (primaryTitles.length < 2) {
+          primaryTitles.push(title);
+        }
+      }
     }
   }
+
+  const itemTitles = [...primaryTitles, ...prunedTitles].slice(0, 2);
+  const beforeStatus = rev.diff.channel?.before?.status;
+  const afterStatus = rev.diff.channel?.after?.status;
+  const statusChange =
+    rev.action === 'set_status' && beforeStatus && afterStatus
+      ? { from: beforeStatus, to: afterStatus }
+      : undefined;
+
   return {
     version: rev.version,
     version_tag: rev.version_tag,
@@ -117,7 +152,20 @@ function serializeRevision(rev: RevisionRecord) {
     created_at: rev.created_at,
     ...(channelFields && channelFields.length > 0 ? { channel_fields: channelFields } : {}),
     ...(rev.diff.items && rev.diff.items.length > 0
-      ? { items_delta: { restored, reverted, deleted } }
+      ? {
+          items_delta: { restored, reverted, deleted },
+          item_counts: {
+            inserted: fwdInserted,
+            updated: fwdUpdated,
+            deleted: fwdDeleted,
+            pruned: fwdPruned,
+          },
+          ...(itemTitles.length > 0 ? { item_titles: itemTitles } : {}),
+        }
+      : {}),
+    ...(statusChange ? { status_change: statusChange } : {}),
+    ...(rev.diff.rolled_back_to !== undefined
+      ? { rolled_back_to: rev.diff.rolled_back_to }
       : {}),
   };
 }

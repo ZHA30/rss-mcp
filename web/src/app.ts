@@ -1854,16 +1854,6 @@ export class RssMcpApp extends LitElement {
       <div class="empty-state">
         <md-icon aria-hidden="true">search_off</md-icon>
         <span>${t('channels.emptyFiltered')}</span>
-        <div class="header-actions">
-          <md-outlined-button
-            @click=${() => {
-              this.statusFilter = 'all';
-              this.searchQuery = '';
-            }}
-          >
-            ${t('channels.resetFilter')}
-          </md-outlined-button>
-        </div>
       </div>
     `;
   }

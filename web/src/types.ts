@@ -54,6 +54,18 @@ export interface RevisionItem {
     reverted: number;
     deleted: number;
   };
+  item_counts?: {
+    inserted: number;
+    updated: number;
+    deleted: number;
+    pruned: number;
+  };
+  item_titles?: string[];
+  status_change?: {
+    from: ChannelStatus;
+    to: ChannelStatus;
+  };
+  rolled_back_to?: number;
 }
 
 export interface ItemEnclosure {
