@@ -85,7 +85,6 @@ async function serializeChannel(
     archived_at: ch.archived_at,
     purge_after: computePurgeAfter(ch.archived_at),
     version: ch.version,
-    version_tag: ch.version_tag,
     last_published_at: ch.last_published_at,
     created_at: ch.created_at,
     updated_at: ch.updated_at,
@@ -146,7 +145,6 @@ function serializeRevision(rev: RevisionRecord) {
 
   return {
     version: rev.version,
-    version_tag: rev.version_tag,
     action: rev.action,
     summary: rev.summary,
     created_at: rev.created_at,
@@ -263,7 +261,7 @@ const credentialsSchema = z.object({
 const createChannelSchema = channelFieldsSchema.extend({ slug: z.string().default('') });
 const statusSchema = z.object({ status: z.enum(['active', 'paused', 'archived']) });
 const rollbackSchema = z.object({
-  target_version: z.union([z.number(), z.string()]).optional(),
+  target_version: z.string().trim().min(1).optional(),
   dry_run: z.boolean().optional(),
 });
 const globalInstructionsSchema = z.object({ instructions: nullableString.default(null) });
@@ -560,7 +558,6 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({
         channel: serialized,
         version: result.version,
-        version_tag: result.version_tag,
         rolled_back_to: result.rolled_back_to,
         dry_run: result.dry_run,
         items_restored: result.items_restored,
@@ -588,7 +585,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     const instructions = parsed.data.instructions;
 
     try {
-      const result = await setGlobalInstructions(c.env.DB, instructions);
+      const result = await setGlobalInstructions(c.env.DB, instructions, c.env.TIMEZONE?.trim() || undefined);
       return c.json({
         ...result,
         max_length: MAX_GLOBAL_INSTRUCTIONS_LENGTH,

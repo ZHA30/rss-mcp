@@ -38,34 +38,48 @@ function parseSeqForPrefix(tag: string | undefined | null, prefix: string): numb
 }
 
 /**
- * Compute the next `YYYY.MM.DD.<seq>` version tag for a channel.
- * Inspects both `currentChannelTag` and retained `revisions` rows matching today's
+ * Compute the next `YYYY.MM.DD.<seq>` version string for a channel.
+ * Inspects both `currentChannelVersion` and retained `revisions` rows matching today's
  * prefix so >30 updates in one day never collide even after revision pruning.
  */
-export async function computeNextVersionTag(
+export async function computeNextVersion(
   db: D1Database,
   slug: string,
   now: Date,
-  currentChannelTag?: string,
+  currentChannelVersion?: string,
   timeZone?: string,
 ): Promise<string> {
   const prefix = formatDatePrefix(now, timeZone);
-  let maxSeq = parseSeqForPrefix(currentChannelTag, prefix);
+  let maxSeq = parseSeqForPrefix(currentChannelVersion, prefix);
 
   const { results } = await db
     .prepare(
-      `SELECT version_tag FROM revisions
-       WHERE channel_slug = ? AND version_tag LIKE ?`,
+      `SELECT version FROM revisions
+       WHERE channel_slug = ? AND version LIKE ?`,
     )
     .bind(slug, `${prefix}.%`)
-    .all<{ version_tag: string }>();
+    .all<{ version: string }>();
 
   for (const row of results) {
-    const seq = parseSeqForPrefix(row.version_tag, prefix);
+    const seq = parseSeqForPrefix(row.version, prefix);
     if (seq > maxSeq) {
       maxSeq = seq;
     }
   }
 
   return `${prefix}.${maxSeq + 1}`;
+}
+
+/**
+ * Compute the next `YYYY.MM.DD.<seq>` version string for a settings row.
+ * Increments the sequence when `currentVersion` matches today's prefix; otherwise resets to `.1`.
+ */
+export function computeNextSettingVersion(
+  currentVersion: string | null | undefined,
+  now: Date,
+  timeZone?: string,
+): string {
+  const prefix = formatDatePrefix(now, timeZone);
+  const seq = parseSeqForPrefix(currentVersion, prefix);
+  return `${prefix}.${seq + 1}`;
 }

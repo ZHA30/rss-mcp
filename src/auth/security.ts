@@ -5,6 +5,7 @@ import {
   timingSafeEqualStrings,
   toBase64Url,
 } from './crypto';
+import { computeNextSettingVersion } from '../db/version-tag';
 
 const encoder = new TextEncoder();
 
@@ -124,17 +125,23 @@ async function getSettings(
 }
 
 async function upsertSetting(db: D1Database, key: string, value: string): Promise<string> {
-  const now = new Date().toISOString();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const existing = await db
+    .prepare('SELECT version FROM settings WHERE key = ?')
+    .bind(key)
+    .first<{ version: string }>();
+  const nextVersion = computeNextSettingVersion(existing?.version, nowDate);
   await db
     .prepare(
       `INSERT INTO settings (key, value, version, updated_at)
-       VALUES (?, ?, 1, ?)
+       VALUES (?, ?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET
          value = excluded.value,
-         version = settings.version + 1,
+         version = excluded.version,
          updated_at = excluded.updated_at`,
     )
-    .bind(key, value, now)
+    .bind(key, value, nextVersion, now)
     .run();
   return now;
 }
@@ -363,16 +370,24 @@ export async function updateAdminCredentials(
 
   // Rotate the session secret atomically so every previously issued cookie is invalidated.
   const sessionSecret = generateRandomHex(32);
-  const now = new Date().toISOString();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const { results: existingVersions } = await db
+    .prepare('SELECT key, version FROM settings WHERE key IN (?, ?)')
+    .bind(AUTH_ADMIN_KEY, AUTH_SESSION_SECRET_KEY)
+    .all<{ key: string; version: string }>();
+  const versionMap = new Map(existingVersions.map((r) => [r.key, r.version]));
+  const adminVersion = computeNextSettingVersion(versionMap.get(AUTH_ADMIN_KEY), nowDate);
+  const secretVersion = computeNextSettingVersion(versionMap.get(AUTH_SESSION_SECRET_KEY), nowDate);
   const upsertSql = `INSERT INTO settings (key, value, version, updated_at)
-       VALUES (?, ?, 1, ?)
+       VALUES (?, ?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET
          value = excluded.value,
-         version = settings.version + 1,
+         version = excluded.version,
          updated_at = excluded.updated_at`;
   await db.batch([
-    db.prepare(upsertSql).bind(AUTH_ADMIN_KEY, JSON.stringify(nextAdmin), now),
-    db.prepare(upsertSql).bind(AUTH_SESSION_SECRET_KEY, sessionSecret, now),
+    db.prepare(upsertSql).bind(AUTH_ADMIN_KEY, JSON.stringify(nextAdmin), adminVersion, now),
+    db.prepare(upsertSql).bind(AUTH_SESSION_SECRET_KEY, sessionSecret, secretVersion, now),
   ]);
   return { admin: nextAdmin, sessionSecret };
 }

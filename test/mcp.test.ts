@@ -81,19 +81,22 @@ beforeEach(async () => {
     env.DB.prepare('DELETE FROM items'),
     env.DB.prepare('DELETE FROM channels'),
     env.DB.prepare('DELETE FROM settings'),
-    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, ?, ?)').bind(
       AUTH_MCP_TOKEN_KEY,
       MCP_TOKEN,
+      '2026.12.31.1',
       now,
     ),
-    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, ?, ?)').bind(
       AUTH_MCP_TOKEN_ENABLED_KEY,
       'true',
+      '2026.12.31.1',
       now,
     ),
-    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, 1, ?)').bind(
+    env.DB.prepare('INSERT INTO settings (key, value, version, updated_at) VALUES (?, ?, ?, ?)').bind(
       AUTH_FEED_TOKEN_KEY,
       FEED_TOKEN,
+      '2026.12.31.1',
       now,
     ),
   ]);
@@ -252,7 +255,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(publishTool?.description).toContain('per-item action');
     expect(publishTool?.description).toContain('published_at_source');
-    expect(publishTool?.description).toContain('version_tag');
+    expect(publishTool?.description).toContain('new version');
     expect(publishTool?.description).not.toContain('call list_channels');
     expect(publishTool?.description).not.toContain('known_global_version');
   });
@@ -320,12 +323,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     // 2. Create channels with all 5 required fields (all feeds use FEED_TOKEN)
     const aiCreate = await callTool<{
       created: boolean;
-      version: number;
-      version_tag: string;
+      version: string;
       pruned: number;
       channel: {
         slug: string;
-        version_tag: string;
+        version: string;
         max_items: number;
         language: string;
         tags: string[];
@@ -347,8 +349,8 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(aiCreate.data.pruned).toBe(0);
     expect('feed_url' in aiCreate.data).toBe(false);
     expect('json_feed_url' in aiCreate.data).toBe(false);
-    expect(aiCreate.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.1$/);
-    expect(aiCreate.data.channel.version_tag).toBe(aiCreate.data.version_tag);
+    expect(aiCreate.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.1$/);
+    expect(aiCreate.data.channel.version).toBe(aiCreate.data.version);
     expect(aiCreate.data.channel.max_items).toBe(50);
     expect(aiCreate.data.channel.language).toBe('en-US');
     expect(aiCreate.data.channel.tags).toEqual(['ai', 'tech']);
@@ -389,7 +391,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(patchSecret.isError).toBe(false);
     expect(patchSecret.data.created).toBe(false);
-    expect(patchSecret.data.version).toBe(2);
+    expect(patchSecret.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.2$/);
     expect(patchSecret.data.pruned).toBe(0);
     expect(patchSecret.data.channel.max_items).toBe(40);
     expect(patchSecret.data.channel.title).toBe('Secret Notes');
@@ -405,14 +407,14 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       contents: Array<{ uri: string; mimeType: string; text: string }>;
     }>('resources/read', { uri: 'rss://channels' });
     const resourceDirectory = JSON.parse(resRead.body.result!.contents[0]!.text) as {
-      global_instructions: { configured: boolean; version: number; updated_at: string | null };
+      global_instructions: { configured: boolean; version: string | null; updated_at: string | null };
       channels: Array<{ slug: string; feed_url: string }>;
       count: number;
       opml_url: string;
     };
     expect(resourceDirectory.global_instructions).toEqual({
       configured: false,
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -486,7 +488,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(pub1.data.inserted).toBe(2);
     expect(pub1.data.updated).toBe(0);
     expect(pub1.data.unchanged).toBe(0);
-    expect(pub1.data.version).toBe(2);
+    expect(pub1.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.2$/);
 
     const pubUpdate = await callTool<{
       inserted: number;
@@ -509,8 +511,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(pubUpdate.data.inserted).toBe(0);
     expect(pubUpdate.data.updated).toBe(1);
     expect(pubUpdate.data.unchanged).toBe(0);
-    expect(pubUpdate.data.version).toBe(3);
-    expect(pubUpdate.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.3$/);
+    expect(pubUpdate.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.3$/);
 
     // 5b. Re-publishing identical item is a no-op: unchanged > 0 and version + version_tag stay 3
     const pubNoOp = await callTool<{
@@ -535,20 +536,19 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(pubNoOp.data.inserted).toBe(0);
     expect(pubNoOp.data.updated).toBe(0);
     expect(pubNoOp.data.unchanged).toBe(1);
-    expect(pubNoOp.data.version).toBe(3);
-    expect(pubNoOp.data.version_tag).toBe(pubUpdate.data.version_tag);
+    expect(pubNoOp.data.version).toBe(pubUpdate.data.version);
     expect(pubNoOp.data.items[0]?.action).toBe('unchanged');
 
     // 5c. list_channels returns global_instructions metadata, recent_titles, and opml_url
     const listed = await callTool<{
-      global_instructions: { configured: boolean; version: number; updated_at: string | null };
+      global_instructions: { configured: boolean; version: string | null; updated_at: string | null };
       opml_url: string;
       channels: Array<{ slug: string; recent_titles: string[] }>;
     }>('list_channels');
     expect(listed.isError).toBe(false);
     expect(listed.data.global_instructions).toEqual({
       configured: false,
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -597,7 +597,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(details.data.channel.slug).toBe('ai-news');
     expect(details.data.global_instructions).toEqual({
       status: 'empty',
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -619,7 +619,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(xmlRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(xmlRes.headers.get('Referrer-Policy')).toBe('no-referrer');
     const etag = xmlRes.headers.get('ETag');
-    expect(etag).toBe('"rss-ai-news-xml-v3"');
+    expect(etag).toBe(`"rss-ai-news-xml-${pubUpdate.data.version}"`);
     const xmlText = await xmlRes.text();
     expect(xmlText).toContain(`href="${customOrigin}/feed/ai-news.xml"`);
     expect(xmlText).not.toContain(FEED_TOKEN);
@@ -694,8 +694,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       guids: ['post-2'],
     });
     expect(del.isError).toBe(false);
-    expect(del.data.version).toBe(4);
-    expect(del.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.4$/);
+    expect(del.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.4$/);
 
     const rbUnknown = await callTool<{ code: string; available_revisions?: unknown[] }>(
       'rollback_channel',
@@ -713,23 +712,21 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       items_restored: number;
     }>('rollback_channel', {
       channel: 'ai-news',
-      target_version: pubUpdate.data.version_tag,
+      target_version: pubUpdate.data.version,
     });
     expect(rb.isError).toBe(false);
-    expect(rb.data.version).toBe(5);
-    expect(rb.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.5$/);
-    expect(rb.data.rolled_back_to).toBe(3);
-    expect(rb.data.rolled_back_to_tag).toBe(pubUpdate.data.version_tag);
+    expect(rb.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.5$/);
+    expect(rb.data.rolled_back_to).toBe(pubUpdate.data.version);
     expect(rb.data.items_restored).toBe(1);
 
     // 11. set_channel_status: paused freezes feed & rejects publish; archived returns 404
-    const pause = await callTool<{ status: string; version_tag: string }>('set_channel_status', {
+    const pause = await callTool<{ status: string; version: string }>('set_channel_status', {
       channel: 'ai-news',
       status: 'paused',
     });
     expect(pause.isError).toBe(false);
     expect(pause.data.status).toBe('paused');
-    expect(pause.data.version_tag).toMatch(/^\d{4}\.\d{2}\.\d{2}\.6$/);
+    expect(pause.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.6$/);
 
     const pausedPub = await callTool('publish_items', {
       channel: 'ai-news',
@@ -822,7 +819,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(pubHtml.isError).toBe(false);
     expect(pubHtml.data.inserted).toBe(1);
-    expect(pubHtml.data.version).toBe(2);
+    expect(pubHtml.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.2$/);
 
     // list_items with include_content: true (html items omit content_md)
     const listed = await callTool<{
@@ -909,7 +906,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
 
     const rb = await callTool<{ items_restored: number }>('rollback_channel', {
       channel: 'translated-feed',
-      target_version: 2,
+      target_version: pubHtml.data.version,
     });
     expect(rb.isError).toBe(false);
     expect(rb.data.items_restored).toBe(1);
@@ -1109,18 +1106,18 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
 
     // Clear site_url to null
     const cleared = await callTool<{
-      version: number;
+      version: string;
       channel: { site_url: string | null };
     }>('upsert_channel', {
       channel: 'p1-features',
       site_url: null,
     });
     expect(cleared.isError).toBe(false);
-    expect(cleared.data.version).toBe(2);
+    expect(cleared.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.2$/);
     expect(cleared.data.channel.site_url).toBeNull();
 
     // 2. Publish 3 items with distinct timestamps
-    const pub = await callTool<{ version: number; inserted: number }>('publish_items', {
+    const pub = await callTool<{ version: string; inserted: number }>('publish_items', {
       channel: 'p1-features',
       items: [
         {
@@ -1144,7 +1141,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       ],
     });
     expect(pub.isError).toBe(false);
-    expect(pub.data.version).toBe(3);
+    expect(pub.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.3$/);
 
     // 3. list_items pagination (total_count, has_more) and since filter
     const page1 = await callTool<{
@@ -1186,7 +1183,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     // 4. get_channel compact revisions by default (no raw content_html/diff) vs include_revision_diffs: true
     const compact = await callTool<{
       recent_revisions: Array<{
-        version: number;
+        version: string;
         action: string;
         diff?: unknown;
         channel_fields?: string[];
@@ -1196,7 +1193,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(compact.isError).toBe(false);
     expect(compact.data.recent_revisions).toHaveLength(2);
     const compactPublishRev = compact.data.recent_revisions[0]!;
-    expect(compactPublishRev.version).toBe(3);
+    expect(compactPublishRev.version).toBe(pub.data.version);
     expect(compactPublishRev.diff).toBeUndefined();
     expect(JSON.stringify(compactPublishRev)).not.toContain('unique-marker-alpha');
     expect(compactPublishRev.items).toEqual([
@@ -1205,7 +1202,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       { guid: 'item-3', op: 'insert', title: 'Newest Item' },
     ]);
     const compactUpdateRev = compact.data.recent_revisions[1]!;
-    expect(compactUpdateRev.version).toBe(2);
+    expect(compactUpdateRev.version).toBe(cleared.data.version);
     expect(compactUpdateRev.channel_fields).toEqual(['site_url']);
 
     const fullDiffs = await callTool<{
@@ -1237,7 +1234,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(emptyGuids.isError).toBe(true);
 
     const batchDel = await callTool<{
-      version: number;
+      version: string;
       deleted_count: number;
       deleted: Array<{ guid: string; title: string }>;
     }>('delete_items', {
@@ -1245,26 +1242,24 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       guids: ['item-1', 'item-2'],
     });
     expect(batchDel.isError).toBe(false);
-    expect(batchDel.data.version).toBe(4);
+    expect(batchDel.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.4$/);
     expect(batchDel.data.deleted_count).toBe(2);
     expect(batchDel.data.deleted.map((d) => d.guid)).toEqual(['item-1', 'item-2']);
 
     // 6. rollback_channel with dry_run: true previews without mutating DB
     const dryRb = await callTool<{
       dry_run: boolean;
-      version: number;
-      rolled_back_to: number;
-      rolled_back_to_tag: string | null;
+      version: string;
+      rolled_back_to: string;
       items_restored: number;
     }>('rollback_channel', {
       channel: 'p1-features',
-      target_version: 3,
+      target_version: pub.data.version,
       dry_run: true,
     });
     expect(dryRb.isError).toBe(false);
     expect(dryRb.data.dry_run).toBe(true);
-    expect(dryRb.data.rolled_back_to).toBe(3);
-    expect('rolled_back_to_tag' in dryRb.data).toBe(true);
+    expect(dryRb.data.rolled_back_to).toBe(pub.data.version);
     expect(dryRb.data.items_restored).toBe(2);
 
     // Confirm DB was NOT mutated by dry_run
@@ -1276,15 +1271,15 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     // Real rollback restores both deleted items
     const realRb = await callTool<{
       dry_run: boolean;
-      version: number;
+      version: string;
       items_restored: number;
     }>('rollback_channel', {
       channel: 'p1-features',
-      target_version: 3,
+      target_version: pub.data.version,
     });
     expect(realRb.isError).toBe(false);
     expect(realRb.data.dry_run).toBe(false);
-    expect(realRb.data.version).toBe(5);
+    expect(realRb.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.5$/);
     expect(realRb.data.items_restored).toBe(2);
 
     const afterReal = await callTool<{ total_count: number }>('list_items', {
@@ -1377,14 +1372,14 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       contents: Array<{ uri: string; mimeType: string; text: string }>;
     }>('resources/read', { uri: 'rss://channels' });
     const resourceDirectory = JSON.parse(listRes.body.result!.contents[0]!.text) as {
-      global_instructions: { configured: boolean; version: number; updated_at: string | null };
+      global_instructions: { configured: boolean; version: string | null; updated_at: string | null };
       channels: Array<Record<string, unknown>>;
       count: number;
       opml_url: string;
     };
     expect(resourceDirectory.global_instructions).toEqual({
       configured: false,
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -1493,7 +1488,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(initialGet.isError).toBe(false);
     expect(initialGet.data).toEqual({
       configured: false,
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -1517,7 +1512,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(emptyChannelGet.isError).toBe(false);
     expect(emptyChannelGet.data.global_instructions).toEqual({
       status: 'empty',
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -1536,7 +1531,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(clearNoOp.data).toEqual({
       configured: false,
       changed: false,
-      version: 0,
+      version: null,
       updated_at: null,
       length: 0,
       max_length: 8000,
@@ -1549,12 +1544,12 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(whitespaceRejected.isError).toBe(true);
 
-    // 3. Set global instructions -> version 1
+    // 3. Set global instructions -> .1
     const v1Text = '# Global Editorial Policy\n- Always cite original sources.';
     const setV1 = await callTool<{
       configured: boolean;
       changed: boolean;
-      version: number;
+      version: string;
       updated_at: string | null;
       length: number;
       max_length: number;
@@ -1564,7 +1559,8 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(setV1.isError).toBe(false);
     expect(setV1.data.configured).toBe(true);
     expect(setV1.data.changed).toBe(true);
-    expect(setV1.data.version).toBe(1);
+    expect(setV1.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.1$/);
+    const v1 = setV1.data.version;
     expect(setV1.data.updated_at).toBeTruthy();
     expect(setV1.data.length).toBe(v1Text.length);
     expect(setV1.data.max_length).toBe(8000);
@@ -1575,23 +1571,23 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     const setV1Repeat = await callTool<{
       configured: boolean;
       changed: boolean;
-      version: number;
+      version: string;
     }>('set_global_instructions', { instructions: v1Text });
     expect(setV1Repeat.isError).toBe(false);
     expect(setV1Repeat.data.changed).toBe(false);
-    expect(setV1Repeat.data.version).toBe(1);
+    expect(setV1Repeat.data.version).toBe(v1);
 
     // get_global_instructions & rss://instructions return v1 text
     const getV1 = await callTool<{
       configured: boolean;
-      version: number;
+      version: string;
       updated_at: string | null;
       instructions: string | null;
     }>('get_global_instructions');
     expect(getV1.isError).toBe(false);
     expect(getV1.data).toEqual({
       configured: true,
-      version: 1,
+      version: v1,
       updated_at: setV1.data.updated_at,
       length: v1Text.length,
       max_length: 8000,
@@ -1614,7 +1610,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     }>('list_channels');
     expect(listedV1.data.global_instructions).toEqual({
       configured: true,
-      version: 1,
+      version: v1,
       updated_at: setV1.data.updated_at,
       length: v1Text.length,
       max_length: 8000,
@@ -1633,7 +1629,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     );
     expect(chIncludedV1.data.global_instructions).toEqual({
       status: 'included',
-      version: 1,
+      version: v1,
       updated_at: setV1.data.updated_at,
       length: v1Text.length,
       max_length: 8000,
@@ -1646,11 +1642,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     // get_channel with matching known_global_version -> unchanged (omits instructions & precedence)
     const chUnchangedV1 = await callTool<{
       global_instructions: Record<string, unknown>;
-    }>('get_channel', { channel: 'layered-feed', known_global_version: 1 });
+    }>('get_channel', { channel: 'layered-feed', known_global_version: v1 });
     expect(chUnchangedV1.isError).toBe(false);
     expect(chUnchangedV1.data.global_instructions).toEqual({
       status: 'unchanged',
-      version: 1,
+      version: v1,
       updated_at: setV1.data.updated_at,
       length: v1Text.length,
       max_length: 8000,
@@ -1659,26 +1655,27 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect('instructions' in chUnchangedV1.data.global_instructions).toBe(false);
     expect('precedence' in chUnchangedV1.data.global_instructions).toBe(false);
 
-    // 5. Version bump to v2 -> stale known_global_version: 1 receives included v2
+    // 5. Version bump to v2 -> stale known_global_version receives included v2
     const v2Text = '# Global Editorial Policy v2\n- Cite sources and include publication dates.';
     const setV2 = await callTool<{
       configured: boolean;
       changed: boolean;
-      version: number;
+      version: string;
       updated_at: string | null;
       instructions: string | null;
     }>('set_global_instructions', { instructions: v2Text });
     expect(setV2.isError).toBe(false);
     expect(setV2.data.changed).toBe(true);
-    expect(setV2.data.version).toBe(2);
+    expect(setV2.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.2$/);
+    const v2 = setV2.data.version;
 
     const chStale = await callTool<{
       global_instructions: Record<string, unknown>;
-    }>('get_channel', { channel: 'layered-feed', known_global_version: 1 });
+    }>('get_channel', { channel: 'layered-feed', known_global_version: v1 });
     expect(chStale.isError).toBe(false);
     expect(chStale.data.global_instructions).toEqual({
       status: 'included',
-      version: 2,
+      version: v2,
       updated_at: setV2.data.updated_at,
       length: v2Text.length,
       max_length: 8000,
@@ -1688,18 +1685,19 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
         'Channel instructions override global instructions where they conflict; otherwise follow both.',
     });
 
-    // 6. Clear to null -> monotonic version 3, status becomes empty
+    // 6. Clear to null -> version .3, status becomes empty
     const clearedGlobal = await callTool<{
       configured: boolean;
       changed: boolean;
-      version: number;
+      version: string;
       updated_at: string | null;
       instructions: string | null;
     }>('set_global_instructions', { instructions: null });
     expect(clearedGlobal.isError).toBe(false);
     expect(clearedGlobal.data.configured).toBe(false);
     expect(clearedGlobal.data.changed).toBe(true);
-    expect(clearedGlobal.data.version).toBe(3);
+    expect(clearedGlobal.data.version).toMatch(/^\d{4}\.\d{2}\.\d{2}\.3$/);
+    const v3 = clearedGlobal.data.version;
     expect(clearedGlobal.data.updated_at).toBeTruthy();
     expect(clearedGlobal.data.instructions).toBeNull();
 
@@ -1710,11 +1708,11 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
 
     const chAfterClear = await callTool<{
       global_instructions: Record<string, unknown>;
-    }>('get_channel', { channel: 'layered-feed', known_global_version: 3 });
+    }>('get_channel', { channel: 'layered-feed', known_global_version: v3 });
     expect(chAfterClear.isError).toBe(false);
     expect(chAfterClear.data.global_instructions).toEqual({
       status: 'empty',
-      version: 3,
+      version: v3,
       updated_at: clearedGlobal.data.updated_at,
       length: 0,
       max_length: 8000,

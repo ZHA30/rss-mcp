@@ -17,8 +17,7 @@ CREATE TABLE IF NOT EXISTS channels (
   previous_status   TEXT
                     CHECK (previous_status IS NULL OR previous_status IN ('active', 'paused')),
   archived_at       TEXT,
-  version           INTEGER NOT NULL DEFAULT 1,
-  version_tag       TEXT NOT NULL DEFAULT '',
+  version           TEXT NOT NULL DEFAULT '',
   last_published_at TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL
@@ -60,8 +59,7 @@ CREATE INDEX IF NOT EXISTS idx_items_channel_pub
 CREATE TABLE IF NOT EXISTS revisions (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_slug      TEXT NOT NULL,
-  version           INTEGER NOT NULL,
-  version_tag       TEXT NOT NULL DEFAULT '',
+  version           TEXT NOT NULL,
   action            TEXT NOT NULL
                     CHECK (action IN (
                       'create_channel', 'update_channel', 'set_status',
@@ -74,17 +72,14 @@ CREATE TABLE IF NOT EXISTS revisions (
   UNIQUE (channel_slug, version)
 );
 
-CREATE INDEX IF NOT EXISTS idx_revisions_channel_ver
-  ON revisions(channel_slug, version DESC);
-
-CREATE INDEX IF NOT EXISTS idx_revisions_channel_tag
-  ON revisions(channel_slug, version_tag);
+CREATE INDEX IF NOT EXISTS idx_revisions_channel_id
+  ON revisions(channel_slug, id DESC);
 
 -- 4. Settings table (key-value store for global config such as L1 instructions & auth keys)
 CREATE TABLE IF NOT EXISTS settings (
   key        TEXT PRIMARY KEY,
   value      TEXT,
-  version    INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  version    TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
 

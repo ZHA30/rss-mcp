@@ -23,8 +23,7 @@ function makeChannel(overrides: Partial<Channel> = {}): Channel {
     max_items: 50,
     status: 'active',
     archived_at: null,
-    version: 7,
-    version_tag: '2026.04.01.1',
+    version: '2026.04.01.7',
     last_published_at: '2026-04-01T12:00:00.000Z',
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-04-01T12:00:00.000Z',
@@ -533,9 +532,9 @@ describe('renderOpml', () => {
 
 describe('cache helpers', () => {
   it('builds quoted ETags and evaluates 304 conditional requests', () => {
-    const etag = buildEtag('ai-daily', 'xml', 7);
-    expect(etag).toBe('"rss-ai-daily-xml-v7"');
-    expect(buildEtag('ai-daily', 'json', 7)).not.toBe(etag);
+    const etag = buildEtag('ai-daily', 'xml', '2026.04.01.7');
+    expect(etag).toBe('"rss-ai-daily-xml-2026.04.01.7"');
+    expect(buildEtag('ai-daily', 'json', '2026.04.01.7')).not.toBe(etag);
 
     const lastMod = '2026-04-01T12:00:00.000Z';
 
@@ -543,7 +542,7 @@ describe('cache helpers', () => {
     expect(
       isNotModified(
         new Request('https://example.com/feed/ai-daily.xml', {
-          headers: { 'If-None-Match': '"rss-ai-daily-xml-v7"' },
+          headers: { 'If-None-Match': '"rss-ai-daily-xml-2026.04.01.7"' },
         }),
         etag,
         lastMod,
@@ -554,7 +553,7 @@ describe('cache helpers', () => {
     expect(
       isNotModified(
         new Request('https://example.com/feed/ai-daily.xml', {
-          headers: { 'If-None-Match': '"other", W/"rss-ai-daily-xml-v7"' },
+          headers: { 'If-None-Match': '"other", W/"rss-ai-daily-xml-2026.04.01.7"' },
         }),
         etag,
         lastMod,
@@ -577,7 +576,7 @@ describe('cache helpers', () => {
       isNotModified(
         new Request('https://example.com/feed/ai-daily.xml', {
           headers: {
-            'If-None-Match': '"rss-ai-daily-xml-v6"',
+            'If-None-Match': '"rss-ai-daily-xml-2026.04.01.6"',
             'If-Modified-Since': 'Wed, 01 Apr 2026 12:00:00 GMT',
           },
         }),
@@ -617,7 +616,7 @@ describe('cache helpers', () => {
     expect(xmlHeaders.get('Cache-Control')).toBe('private, no-cache');
     expect(xmlHeaders.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(xmlHeaders.get('Referrer-Policy')).toBe('no-referrer');
-    expect(xmlHeaders.get('ETag')).toBe('"rss-ai-daily-xml-v7"');
+    expect(xmlHeaders.get('ETag')).toBe('"rss-ai-daily-xml-2026.04.01.7"');
     expect(xmlHeaders.get('Last-Modified')).toBe('Wed, 01 Apr 2026 12:00:00 GMT');
 
     const jsonChannel = makeChannel({
@@ -632,7 +631,7 @@ describe('cache helpers', () => {
     expect(jsonHeaders.get('Cache-Control')).toBe('private, no-cache');
     expect(jsonHeaders.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(jsonHeaders.get('Referrer-Policy')).toBe('no-referrer');
-    expect(jsonHeaders.get('ETag')).toBe('"rss-ai-daily-json-v7"');
+    expect(jsonHeaders.get('ETag')).toBe('"rss-ai-daily-json-2026.04.01.7"');
     expect(jsonHeaders.get('Last-Modified')).toBe('Thu, 02 Apr 2026 15:30:00 GMT');
     expect(
       isNotModified(

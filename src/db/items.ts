@@ -16,7 +16,7 @@ import {
   rowToItemSnapshot,
   sourcesEqual,
 } from './types.js';
-import { computeNextVersionTag } from './version-tag.js';
+import { computeNextVersion } from './version-tag.js';
 
 const MAX_LIST_LIMIT = 500;
 
@@ -77,8 +77,7 @@ export interface BatchDuplicateInfo {
 
 export interface PublishItemsResult {
   channel: Channel;
-  version: number;
-  version_tag: string;
+  version: string;
   inserted: number;
   updated: number;
   unchanged: number;
@@ -90,15 +89,13 @@ export interface PublishItemsResult {
 
 export interface DeleteItemResult {
   channel: Channel;
-  version: number;
-  version_tag: string;
+  version: string;
   deleted: ItemSnapshot;
 }
 
 export interface DeleteItemsResult {
   channel: Channel;
-  version: number;
-  version_tag: string;
+  version: string;
   deleted: ItemSnapshot[];
 }
 
@@ -292,7 +289,6 @@ export async function publishItems(
       return {
         channel,
         version: channel.version,
-        version_tag: channel.version_tag,
         inserted: 0,
         updated: 0,
         unchanged: 0,
@@ -563,7 +559,6 @@ export async function publishItems(
       return {
         channel,
         version: channel.version,
-        version_tag: channel.version_tag,
         inserted: 0,
         updated: 0,
         unchanged,
@@ -601,12 +596,11 @@ export async function publishItems(
       itemDiffs.push({ guid, op: 'prune', before: snapshot, after: null });
     }
 
-    const newVersion = channel.version + 1;
-    const newVersionTag = await computeNextVersionTag(
+    const newVersion = await computeNextVersion(
       db,
       slug,
       nowDate,
-      channel.version_tag,
+      channel.version,
       timeZone,
     );
     const diff: RevisionDiff = { items: itemDiffs };
@@ -620,16 +614,16 @@ export async function publishItems(
       db
         .prepare(
           `UPDATE channels
-           SET version = version + 1, version_tag = ?, last_published_at = ?, updated_at = ?
+           SET version = ?, last_published_at = ?, updated_at = ?
            WHERE slug = ? AND version = ?`,
         )
-        .bind(newVersionTag, now, now, slug, channel.version),
+        .bind(newVersion, now, now, slug, channel.version),
       db
         .prepare(
-          `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .bind(slug, newVersion, newVersionTag, 'publish_items', summary, JSON.stringify(diff), now),
+        .bind(slug, newVersion, 'publish_items', summary, JSON.stringify(diff), now),
       buildPruneRevisionsStmt(db, slug),
     );
 
@@ -638,7 +632,6 @@ export async function publishItems(
     const updatedChannel: Channel = {
       ...channel,
       version: newVersion,
-      version_tag: newVersionTag,
       last_published_at: now,
       updated_at: now,
     };
@@ -646,7 +639,6 @@ export async function publishItems(
     return {
       channel: updatedChannel,
       version: newVersion,
-      version_tag: newVersionTag,
       inserted,
       updated,
       unchanged,
@@ -738,14 +730,13 @@ export async function deleteItems(
       );
     }
 
-    const newVersion = channel.version + 1;
     const nowDate = new Date();
     const now = nowDate.toISOString();
-    const newVersionTag = await computeNextVersionTag(
+    const newVersion = await computeNextVersion(
       db,
       slug,
       nowDate,
-      channel.version_tag,
+      channel.version,
       timeZone,
     );
     const diff: RevisionDiff = { items: itemDiffs };
@@ -759,16 +750,16 @@ export async function deleteItems(
       db
         .prepare(
           `UPDATE channels
-           SET version = version + 1, version_tag = ?, updated_at = ?
+           SET version = ?, updated_at = ?
            WHERE slug = ? AND version = ?`,
         )
-        .bind(newVersionTag, now, slug, channel.version),
+        .bind(newVersion, now, slug, channel.version),
       db
         .prepare(
-          `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .bind(slug, newVersion, newVersionTag, 'delete_item', summary, JSON.stringify(diff), now),
+        .bind(slug, newVersion, 'delete_item', summary, JSON.stringify(diff), now),
       buildPruneRevisionsStmt(db, slug),
     );
 
@@ -777,14 +768,12 @@ export async function deleteItems(
     const updatedChannel: Channel = {
       ...channel,
       version: newVersion,
-      version_tag: newVersionTag,
       updated_at: now,
     };
 
     return {
       channel: updatedChannel,
       version: newVersion,
-      version_tag: newVersionTag,
       deleted: deletedSnapshots,
     };
   });
@@ -800,7 +789,6 @@ export async function deleteItem(
   return {
     channel: result.channel,
     version: result.version,
-    version_tag: result.version_tag,
     deleted: result.deleted[0]!,
   };
 }

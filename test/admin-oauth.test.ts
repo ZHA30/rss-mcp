@@ -525,7 +525,7 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
     expect(headXml.status).toBe(200);
     expect(await headXml.text()).toBe('');
     const xmlEtag = headXml.headers.get('ETag')!;
-    expect(xmlEtag).toBe('"rss-good-ch-xml-v1"');
+    expect(xmlEtag).toMatch(/^"rss-good-ch-xml-\d{4}\.\d{2}\.\d{2}\.1"$/);
 
     const headXml304 = await SELF.fetch(`${BASE}/feed/good-ch.xml?token=${security.feed_token}`, {
       method: 'HEAD',
@@ -539,7 +539,7 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
       { headers: { 'If-None-Match': xmlEtag } },
     );
     expect(jsonWithXmlEtag.status).toBe(200);
-    expect(jsonWithXmlEtag.headers.get('ETag')).toBe('"rss-good-ch-json-v1"');
+    expect(jsonWithXmlEtag.headers.get('ETag')).toMatch(/^"rss-good-ch-json-\d{4}\.\d{2}\.\d{2}\.1"$/);
 
     // Orphan OAuth client cleanup: >30d without tokens/codes deleted; recent or active kept
     const oldIso = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();

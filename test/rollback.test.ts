@@ -33,7 +33,8 @@ import {
   MAX_GLOBAL_INSTRUCTIONS_LENGTH,
   setGlobalInstructions,
 } from '../src/db/settings.js';
-import { computeNextVersionTag, formatDatePrefix } from '../src/db/version-tag.js';
+import { computeNextVersion, formatDatePrefix } from '../src/db/version-tag.js';
+const tv = (n: number, tz = 'UTC') => formatDatePrefix(new Date(), tz) + '.' + n;
 
 function makeItem(
   guid: string,
@@ -174,7 +175,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       });
 
       expect(created.created).toBe(true);
-      expect(created.version).toBe(1);
+      expect(created.version).toBe(tv(1));
       expect(created.channel.status).toBe('active');
       expect(created.channel.archived_at).toBeNull();
       expect(created.channel.max_items).toBe(80);
@@ -197,7 +198,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       const revs = await listRevisions(env.DB, 'tech-news');
       expect(revs).toHaveLength(1);
       expect(revs[0]?.action).toBe('create_channel');
-      expect(revs[0]?.version).toBe(1);
+      expect(revs[0]?.version).toBe(tv(1));
     });
 
     it('supports patch updates without clobbering omitted fields', async () => {
@@ -214,7 +215,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       // No-op patch does not bump version
       const noop = await upsertChannel(env.DB, { slug: 'digest', title: 'Original Title' });
       expect(noop.created).toBe(false);
-      expect(noop.version).toBe(1);
+      expect(noop.version).toBe(tv(1));
 
       // Patch only title
       const patched = await upsertChannel(env.DB, {
@@ -223,7 +224,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       });
 
       expect(patched.created).toBe(false);
-      expect(patched.version).toBe(2);
+      expect(patched.version).toBe(tv(2));
       expect(patched.channel.title).toBe('Updated Title');
       expect(patched.channel.description).toBe('Original Desc');
       expect(patched.channel.tags).toEqual(['news']);
@@ -347,7 +348,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // v3: pause channel
       const paused = await setChannelStatus(env.DB, 'guarded', 'paused');
-      expect(paused.version).toBe(3);
+      expect(paused.version).toBe(tv(3));
       expect(paused.channel.status).toBe('paused');
 
       // Paused rejects publishItems & deleteItem
@@ -362,13 +363,13 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       });
 
       // Paused ALLOWS rollback (v4 rolls back v3 -> v2, restoring active status)
-      const rb = await rollbackChannel(env.DB, 'guarded', 2);
-      expect(rb.version).toBe(4);
+      const rb = await rollbackChannel(env.DB, 'guarded', tv(2));
+      expect(rb.version).toBe(tv(4));
       expect(rb.channel.status).toBe('active');
 
       // v5: archive channel
       const archived = await setChannelStatus(env.DB, 'guarded', 'archived');
-      expect(archived.version).toBe(5);
+      expect(archived.version).toBe(tv(5));
       expect(archived.channel.status).toBe('archived');
 
       // Archived rejects publish, delete, and rollback
@@ -518,7 +519,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       // Delete i4
       const del = await deleteItem(env.DB, 'small-window', 'i4');
       expect(del.deleted.guid).toBe('i4');
-      expect(del.version).toBe(4);
+      expect(del.version).toBe(tv(4));
 
       const afterDel = await listItems(env.DB, 'small-window');
       expect(afterDel.map((x) => x.guid)).toEqual(['i5', 'i3']);
@@ -542,7 +543,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       // v2: initial publish
       const item1 = makeItem('u1', 'Same Title', '2026-01-01T00:00:00.000Z');
       const r1 = await publishItems(env.DB, 'noop-test', [item1]);
-      expect(r1.version).toBe(2);
+      expect(r1.version).toBe(tv(2));
       expect(r1.inserted).toBe(1);
       expect(r1.updated).toBe(0);
       expect(r1.unchanged).toBe(0);
@@ -551,8 +552,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       const rNoop = await publishItems(env.DB, 'noop-test', [
         makeItem('u1', 'Same Title', '2026-05-05T00:00:00.000Z', { pubDateExplicit: false }),
       ]);
-      expect(rNoop.version).toBe(2); // version NOT bumped
-      expect(rNoop.channel.version).toBe(2);
+      expect(rNoop.version).toBe(tv(2)); // version NOT bumped
+      expect(rNoop.channel.version).toBe(tv(2));
       expect(rNoop.inserted).toBe(0);
       expect(rNoop.updated).toBe(0);
       expect(rNoop.unchanged).toBe(1);
@@ -571,14 +572,14 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       // Revision count should still be 2 (create_channel + initial publish)
       const revsAfterNoop = await listRevisions(env.DB, 'noop-test', 10);
       expect(revsAfterNoop).toHaveLength(2);
-      expect(revsAfterNoop[0]?.version).toBe(2);
+      expect(revsAfterNoop[0]?.version).toBe(tv(2));
 
       // Mixed batch: u1 unchanged + u2 inserted -> bumps to v3, only u2 in revision diff
       const rMixed = await publishItems(env.DB, 'noop-test', [
         makeItem('u1', 'Same Title', '2026-05-05T00:00:00.000Z', { pubDateExplicit: false }),
         makeItem('u2', 'New Item', '2026-01-02T00:00:00.000Z'),
       ]);
-      expect(rMixed.version).toBe(3);
+      expect(rMixed.version).toBe(tv(3));
       expect(rMixed.inserted).toBe(1);
       expect(rMixed.updated).toBe(0);
       expect(rMixed.unchanged).toBe(1);
@@ -601,7 +602,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       const revsAfterMixed = await listRevisions(env.DB, 'noop-test', 10);
       expect(revsAfterMixed).toHaveLength(3);
-      expect(revsAfterMixed[0]?.version).toBe(3);
+      expect(revsAfterMixed[0]?.version).toBe(tv(3));
       expect(revsAfterMixed[0]?.diff.items?.map((d) => d.guid)).toEqual(['u2']);
     });
   });
@@ -648,12 +649,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ]);
       const chanAtV5 = await getChannel(env.DB, 'time-machine');
       expect(chanAtV5?.title).toBe('Title v3');
-      expect(chanAtV5?.version).toBe(5);
+      expect(chanAtV5?.version).toBe(tv(5));
 
       // Multi-step rollback from v5 -> v2 (creates v6)
-      const rb1 = await rollbackChannel(env.DB, 'time-machine', 2);
-      expect(rb1.version).toBe(6);
-      expect(rb1.rolled_back_to).toBe(2);
+      const rb1 = await rollbackChannel(env.DB, 'time-machine', tv(2));
+      expect(rb1.version).toBe(tv(6));
+      expect(rb1.rolled_back_to).toBe(tv(2));
       expect(rb1.items_restored).toBe(1); // i1 restored
       expect(rb1.items_reverted).toBe(1); // i2 reverted to Original
       expect(rb1.items_deleted).toBe(0); // i3 was already deleted at v5
@@ -669,8 +670,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // Undo-of-rollback: default targetVersion (6 - 1 = 5) creates v7, restoring exact v5 state!
       const undoRb = await rollbackChannel(env.DB, 'time-machine');
-      expect(undoRb.version).toBe(7);
-      expect(undoRb.rolled_back_to).toBe(5);
+      expect(undoRb.version).toBe(tv(7));
+      expect(undoRb.rolled_back_to).toBe(tv(5));
       expect(undoRb.channel.title).toBe('Title v3');
       expect(undoRb.channel.tags).toEqual(['v3', 'updated']);
 
@@ -681,12 +682,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // Verify rollback revisions are recorded with rolled_back_to
       const revs = await listRevisions(env.DB, 'time-machine', 5);
-      expect(revs[0]?.version).toBe(7);
+      expect(revs[0]?.version).toBe(tv(7));
       expect(revs[0]?.action).toBe('rollback');
-      expect(revs[0]?.diff.rolled_back_to).toBe(5);
-      expect(revs[1]?.version).toBe(6);
+      expect(revs[0]?.diff.rolled_back_to).toBe(tv(5));
+      expect(revs[1]?.version).toBe(tv(6));
       expect(revs[1]?.action).toBe('rollback');
-      expect(revs[1]?.diff.rolled_back_to).toBe(2);
+      expect(revs[1]?.diff.rolled_back_to).toBe(tv(2));
     });
 
     it('prunes revisions beyond MAX_REVISIONS and rejects rollback past retained history', async () => {
@@ -709,18 +710,18 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       const revs = await listRevisions(env.DB, 'many-revs', 50);
       expect(revs).toHaveLength(MAX_REVISIONS);
-      expect(revs[0]?.version).toBe(33);
-      expect(revs[revs.length - 1]?.version).toBe(4);
+      expect(revs[0]?.version).toBe(tv(33));
+      expect(revs[revs.length - 1]?.version).toBe(tv(4));
 
-      // Rolling back to v3 is allowed (needs revisions 4..33, all 30 are present)
-      // Rolling back to v2 is NOT allowed (needs revision 3, which was pruned)
-      await expect(rollbackChannel(env.DB, 'many-revs', 2)).rejects.toMatchObject({
-        code: 'INVALID_ROLLBACK',
+      // Rolling back to v4 is allowed (oldest retained row of 30: .4..33)
+      // Rolling back to v2 is NOT allowed (pruned from history -> REVISION_NOT_FOUND)
+      await expect(rollbackChannel(env.DB, 'many-revs', tv(2))).rejects.toMatchObject({
+        code: 'REVISION_NOT_FOUND',
       });
 
-      const rb = await rollbackChannel(env.DB, 'many-revs', 3);
-      expect(rb.version).toBe(34);
-      expect(rb.channel.title).toBe('Title 3');
+      const rb = await rollbackChannel(env.DB, 'many-revs', tv(4));
+      expect(rb.version).toBe(tv(34));
+      expect(rb.channel.title).toBe('Title 4');
     });
   });
 
@@ -752,9 +753,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         },
         tz,
       );
-      expect(created.version).toBe(1);
-      expect(created.version_tag).toBe(`${todayPrefix}.1`);
-      expect(created.channel.version_tag).toBe(`${todayPrefix}.1`);
+      expect(created.version).toBe(`${todayPrefix}.1`);
+      expect(created.channel.version).toBe(`${todayPrefix}.1`);
 
       // v2: publish item
       const pub = await publishItems(
@@ -763,9 +763,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         [makeItem('c1', 'Post 1', '2026-12-29T00:00:00.000Z')],
         tz,
       );
-      expect(pub.version).toBe(2);
-      expect(pub.version_tag).toBe(`${todayPrefix}.2`);
-      expect(pub.channel.version_tag).toBe(`${todayPrefix}.2`);
+      expect(pub.version).toBe(`${todayPrefix}.2`);
+      expect(pub.channel.version).toBe(`${todayPrefix}.2`);
 
       // No-op publish keeps version and version_tag unchanged
       const noop = await publishItems(
@@ -774,26 +773,25 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         [makeItem('c1', 'Post 1', '2026-12-29T05:00:00.000Z', { pubDateExplicit: false })],
         tz,
       );
-      expect(noop.version).toBe(2);
-      expect(noop.version_tag).toBe(`${todayPrefix}.2`);
-      expect(noop.channel.version_tag).toBe(`${todayPrefix}.2`);
+      expect(noop.version).toBe(`${todayPrefix}.2`);
+      expect(noop.channel.version).toBe(`${todayPrefix}.2`);
 
       // Simulate >30 updates in one day (versions 3..33) so early revisions are pruned
-      let lastTag = pub.version_tag;
+      let lastTag = pub.version;
       for (let v = 3; v <= 33; v++) {
         const res = await upsertChannel(
           env.DB,
           { slug: 'calver-chan', title: `CalVer Title ${v}` },
           tz,
         );
-        expect(res.version).toBe(v);
-        expect(res.version_tag).toBe(`${todayPrefix}.${v}`);
-        lastTag = res.version_tag;
+        expect(res.version).toBe(`${todayPrefix}.${v}`);
+        
+        lastTag = res.version;
       }
       expect(lastTag).toBe(`${todayPrefix}.33`);
 
       // Even if revisions were cleared, computeNextVersionTag still respects currentChannelTag
-      const nextTag = await computeNextVersionTag(
+      const nextTag = await computeNextVersion(
         env.DB,
         'calver-chan',
         new Date(),
@@ -820,7 +818,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         },
         tz,
       );
-      expect(c1.version_tag).toBe(`${todayPrefix}.1`);
+      expect(c1.version).toBe(`${todayPrefix}.1`);
 
       // v2: publish item
       const c2 = await publishItems(
@@ -829,7 +827,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         [makeItem('r1', 'Item 1', '2026-12-29T00:00:00.000Z')],
         tz,
       );
-      expect(c2.version_tag).toBe(`${todayPrefix}.2`);
+      expect(c2.version).toBe(`${todayPrefix}.2`);
 
       // v3: update title
       const c3 = await upsertChannel(
@@ -837,7 +835,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         { slug: 'tag-rb', title: 'Title V3' },
         tz,
       );
-      expect(c3.version_tag).toBe(`${todayPrefix}.3`);
+      expect(c3.version).toBe(`${todayPrefix}.3`);
 
       // Unknown version_tag throws REVISION_NOT_FOUND with available_revisions
       try {
@@ -847,28 +845,25 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         expect(err).toBeInstanceOf(DbError);
         const dbErr = err as DbError;
         expect(dbErr.code).toBe('REVISION_NOT_FOUND');
-        const avail = dbErr.details?.available_revisions as Array<{
-          version: number;
-          version_tag: string;
-        }>;
+        const avail = dbErr.details?.available_revisions as string[];
         expect(avail).toHaveLength(3);
-        expect(avail[0]).toEqual({ version: 3, version_tag: `${todayPrefix}.3` });
+        expect(avail[0]).toBe(`${todayPrefix}.3`);
       }
 
       // Rollback by version_tag string to v2
       const rbByTag = await rollbackChannel(env.DB, 'tag-rb', `${todayPrefix}.2`, tz);
-      expect(rbByTag.version).toBe(4);
-      expect(rbByTag.version_tag).toBe(`${todayPrefix}.4`);
-      expect(rbByTag.rolled_back_to).toBe(2);
-      expect(rbByTag.rolled_back_to_tag).toBe(`${todayPrefix}.2`);
+      expect(rbByTag.version).toBe(tv(4));
+      
+      expect(rbByTag.rolled_back_to).toBe(tv(2));
+      
       expect(rbByTag.channel.title).toBe('Title V1');
 
       // Rollback by integer version to v3
-      const rbByInt = await rollbackChannel(env.DB, 'tag-rb', 3, tz);
-      expect(rbByInt.version).toBe(5);
-      expect(rbByInt.version_tag).toBe(`${todayPrefix}.5`);
-      expect(rbByInt.rolled_back_to).toBe(3);
-      expect(rbByInt.rolled_back_to_tag).toBe(`${todayPrefix}.3`);
+      const rbByInt = await rollbackChannel(env.DB, 'tag-rb', `${todayPrefix}.3`, tz);
+      expect(rbByInt.version).toBe(tv(5));
+      
+      expect(rbByInt.rolled_back_to).toBe(tv(3));
+      
       expect(rbByInt.channel.title).toBe('Title V3');
     });
 
@@ -902,7 +897,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // v2: insert html item with full RSS 2.0 fields
       const pub1 = await publishItems(env.DB, 'rss2-chan', [htmlItem]);
-      expect(pub1.version).toBe(2);
+      expect(pub1.version).toBe(tv(2));
       expect(pub1.inserted).toBe(1);
 
       const listed = await listItems(env.DB, 'rss2-chan');
@@ -928,7 +923,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // Re-publishing identical item is a no-op
       const noop = await publishItems(env.DB, 'rss2-chan', [htmlItem]);
-      expect(noop.version).toBe(2);
+      expect(noop.version).toBe(tv(2));
       expect(noop.unchanged).toBe(1);
       expect(noop.updated).toBe(0);
 
@@ -940,12 +935,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           image: 'https://cdn.example.com/thumb-v2.png',
         },
       ]);
-      expect(pub2.version).toBe(3);
+      expect(pub2.version).toBe(tv(3));
       expect(pub2.updated).toBe(1);
 
       // v4: rollback to v2 restores original categories & image & content_format
-      const rb = await rollbackChannel(env.DB, 'rss2-chan', 2);
-      expect(rb.version).toBe(4);
+      const rb = await rollbackChannel(env.DB, 'rss2-chan', tv(2));
+      expect(rb.version).toBe(tv(4));
       expect(rb.items_reverted).toBe(1);
       const afterRb = await listItems(env.DB, 'rss2-chan');
       expect(afterRb[0]?.content_format).toBe('html');
@@ -978,12 +973,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         ],
       };
       await env.DB.prepare(
-        'UPDATE revisions SET diff_json = ? WHERE channel_slug = ? AND version = 5',
+        `UPDATE revisions SET diff_json = ? WHERE channel_slug = ? AND version = '${tv(5)}'`,
       )
         .bind(JSON.stringify(legacyDiff), 'rss2-chan')
         .run();
 
-      const rbLegacy = await rollbackChannel(env.DB, 'rss2-chan', 4);
+      const rbLegacy = await rollbackChannel(env.DB, 'rss2-chan', tv(4));
       expect(rbLegacy.items_restored).toBe(1);
       const restoredLegacy = await listItems(env.DB, 'rss2-chan');
       expect(restoredLegacy[0]).toMatchObject({
@@ -1103,7 +1098,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         image_url: 'https://cdn.example.com/icon.png',
         ttl: 30,
       });
-      expect(v2.version).toBe(2);
+      expect(v2.version).toBe(tv(2));
       expect(v2.channel.image_url).toBe('https://cdn.example.com/icon.png');
       expect(v2.channel.ttl).toBe(30);
 
@@ -1113,20 +1108,20 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         image_url: 'https://cdn.example.com/icon-v2.png',
         ttl: null,
       });
-      expect(v3.version).toBe(3);
+      expect(v3.version).toBe(tv(3));
       expect(v3.channel.image_url).toBe('https://cdn.example.com/icon-v2.png');
       expect(v3.channel.ttl).toBeNull();
 
       // v4: rollback to v2 restores icon.png and ttl 30
-      const rbToV2 = await rollbackChannel(env.DB, 'meta-chan', 2);
-      expect(rbToV2.version).toBe(4);
+      const rbToV2 = await rollbackChannel(env.DB, 'meta-chan', tv(2));
+      expect(rbToV2.version).toBe(tv(4));
       expect(rbToV2.channel_fields_reverted.sort()).toEqual(['image_url', 'ttl']);
       expect(rbToV2.channel.image_url).toBe('https://cdn.example.com/icon.png');
       expect(rbToV2.channel.ttl).toBe(30);
 
       // v5: rollback to v1 restores null image_url and null ttl
-      const rbToV1 = await rollbackChannel(env.DB, 'meta-chan', 1);
-      expect(rbToV1.version).toBe(5);
+      const rbToV1 = await rollbackChannel(env.DB, 'meta-chan', tv(1));
+      expect(rbToV1.version).toBe(tv(5));
       expect(rbToV1.channel.image_url).toBeNull();
       expect(rbToV1.channel.ttl).toBeNull();
 
@@ -1139,12 +1134,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         },
       };
       await env.DB.prepare(
-        'UPDATE revisions SET diff_json = ? WHERE channel_slug = ? AND version = 6',
+        `UPDATE revisions SET diff_json = ? WHERE channel_slug = ? AND version = '${tv(6)}'`,
       )
         .bind(JSON.stringify(legacyChanDiff), 'meta-chan')
         .run();
 
-      const rbLegacyChan = await rollbackChannel(env.DB, 'meta-chan', 5);
+      const rbLegacyChan = await rollbackChannel(env.DB, 'meta-chan', tv(5));
       expect(rbLegacyChan.channel.title).toBe('Meta Channel');
       expect(rbLegacyChan.channel.image_url).toBeNull();
       expect(rbLegacyChan.channel.ttl).toBeNull();
@@ -1208,7 +1203,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         site_url: null,
         max_items: 3,
       });
-      expect(v3.version).toBe(3);
+      expect(v3.version).toBe(tv(3));
       expect(v3.channel.site_url).toBeNull();
       expect(v3.channel.max_items).toBe(3);
       expect(v3.pruned).toBe(2);
@@ -1224,8 +1219,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       ]);
 
       // v4: rollback to v2 restores p1, p2, max_items=5, and site_url
-      const rb = await rollbackChannel(env.DB, 'p04-chan', 2);
-      expect(rb.version).toBe(4);
+      const rb = await rollbackChannel(env.DB, 'p04-chan', tv(2));
+      expect(rb.version).toBe(tv(4));
       expect(rb.dry_run).toBe(false);
       expect(rb.items_restored).toBe(2);
       expect(rb.channel.max_items).toBe(5);
@@ -1239,7 +1234,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'p04-chan',
         title: 'Paused But Patched',
       });
-      expect(pausedPatch.version).toBe(6);
+      expect(pausedPatch.version).toBe(tv(6));
       expect(pausedPatch.channel.title).toBe('Paused But Patched');
 
       // v7: archive channel -> metadata patch MUST be rejected with CHANNEL_ARCHIVED
@@ -1337,16 +1332,16 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       await deleteItem(env.DB, 'dry-rb', 'd1'); // v5
 
       const beforeChan = await getChannel(env.DB, 'dry-rb');
-      expect(beforeChan?.version).toBe(5);
+      expect(beforeChan?.version).toBe(tv(5));
       const beforeRevs = await listRevisions(env.DB, 'dry-rb', 20);
 
       // Dry-run rollback to v2
-      const preview = await rollbackChannel(env.DB, 'dry-rb', 2, 'UTC', true);
+      const preview = await rollbackChannel(env.DB, 'dry-rb', tv(2), 'UTC', true);
       expect(preview.dry_run).toBe(true);
-      expect(preview.version).toBe(5);
-      expect(preview.channel.version).toBe(5);
-      expect(preview.rolled_back_to).toBe(2);
-      expect(preview.rolled_back_to_tag).toBeTruthy();
+      expect(preview.version).toBe(tv(5));
+      expect(preview.channel.version).toBe(tv(5));
+      expect(preview.rolled_back_to).toBe(tv(2));
+      
       expect(preview.items_restored).toBe(1); // d1
       expect(preview.items_reverted).toBe(1); // d2
       expect(preview.items_deleted).toBe(1); // d3
@@ -1354,7 +1349,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // Verify DB was NOT modified
       const afterPreviewChan = await getChannel(env.DB, 'dry-rb');
-      expect(afterPreviewChan?.version).toBe(5);
+      expect(afterPreviewChan?.version).toBe(tv(5));
       expect(afterPreviewChan?.title).toBe('Title v3');
       const afterPreviewItems = await listItems(env.DB, 'dry-rb');
       expect(afterPreviewItems.map((i) => ({ guid: i.guid, title: i.title }))).toEqual([
@@ -1365,9 +1360,9 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(afterPreviewRevs).toHaveLength(beforeRevs.length);
 
       // Real rollback matches preview counts and mutates DB
-      const applied = await rollbackChannel(env.DB, 'dry-rb', 2, 'UTC', false);
+      const applied = await rollbackChannel(env.DB, 'dry-rb', tv(2), 'UTC', false);
       expect(applied.dry_run).toBe(false);
-      expect(applied.version).toBe(6);
+      expect(applied.version).toBe(tv(6));
       expect(applied.items_restored).toBe(preview.items_restored);
       expect(applied.items_reverted).toBe(preview.items_reverted);
       expect(applied.items_deleted).toBe(preview.items_deleted);
@@ -1451,7 +1446,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // Atomic batch delete (with duplicate guid deduplicated) -> single revision bump (v2 -> v3)
       const batchDel = await deleteItems(env.DB, 'p12-chan', ['m1', 'm3', 'm1', 'm5']);
-      expect(batchDel.version).toBe(3);
+      expect(batchDel.version).toBe(tv(3));
       expect(batchDel.deleted.map((d) => d.guid)).toEqual(['m1', 'm3', 'm5']);
 
       const afterBatchDel = await listItems(env.DB, 'p12-chan');
@@ -1462,7 +1457,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(revs[0]?.diff.items?.map((d) => d.guid)).toEqual(['m1', 'm3', 'm5']);
 
       // Rollback restores all 3 batch-deleted items atomically
-      const rb = await rollbackChannel(env.DB, 'p12-chan', 2);
+      const rb = await rollbackChannel(env.DB, 'p12-chan', tv(2));
       expect(rb.items_restored).toBe(3);
       expect((await listItems(env.DB, 'p12-chan')).map((i) => i.guid)).toEqual([
         'm5',
@@ -1509,7 +1504,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         tags: ['editorial'],
         instructions: '  Use concise bullet points.  ',
       });
-      expect(v1.version).toBe(1);
+      expect(v1.version).toBe(tv(1));
       expect(v1.channel.instructions).toBe('Use concise bullet points.');
 
       // No-op patch with identical trimmed instructions does not bump version
@@ -1517,14 +1512,14 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'inst-chan',
         instructions: 'Use concise bullet points.',
       });
-      expect(noop.version).toBe(1);
+      expect(noop.version).toBe(tv(1));
 
       // v2: patch instructions
       const v2 = await upsertChannel(env.DB, {
         slug: 'inst-chan',
         instructions: 'Write in Chinese with TL;DR at the top.',
       });
-      expect(v2.version).toBe(2);
+      expect(v2.version).toBe(tv(2));
       expect(v2.channel.instructions).toBe('Write in Chinese with TL;DR at the top.');
 
       // v3: clear instructions to null
@@ -1532,21 +1527,21 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'inst-chan',
         instructions: null,
       });
-      expect(v3.version).toBe(3);
+      expect(v3.version).toBe(tv(3));
       expect(v3.channel.instructions).toBeNull();
 
       const fetchedV3 = await getChannel(env.DB, 'inst-chan');
       expect(fetchedV3?.instructions).toBeNull();
 
       // Rollback v3 -> v2 restores patched instructions
-      const rbToV2 = await rollbackChannel(env.DB, 'inst-chan', 2);
-      expect(rbToV2.version).toBe(4);
+      const rbToV2 = await rollbackChannel(env.DB, 'inst-chan', tv(2));
+      expect(rbToV2.version).toBe(tv(4));
       expect(rbToV2.channel_fields_reverted).toEqual(['instructions']);
       expect(rbToV2.channel.instructions).toBe('Write in Chinese with TL;DR at the top.');
 
       // Rollback v4 -> v1 restores original v1 instructions
-      const rbToV1 = await rollbackChannel(env.DB, 'inst-chan', 1);
-      expect(rbToV1.version).toBe(5);
+      const rbToV1 = await rollbackChannel(env.DB, 'inst-chan', tv(1));
+      expect(rbToV1.version).toBe(tv(5));
       expect(rbToV1.channel_fields_reverted).toEqual(['instructions']);
       expect(rbToV1.channel.instructions).toBe('Use concise bullet points.');
 
@@ -1555,8 +1550,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         slug: 'inst-chan',
         title: 'Renamed Instructions Channel',
       });
-      expect(v6.version).toBe(6);
-      const rbTitleOnly = await rollbackChannel(env.DB, 'inst-chan', 5);
+      expect(v6.version).toBe(tv(6));
+      const rbTitleOnly = await rollbackChannel(env.DB, 'inst-chan', tv(5));
       expect(rbTitleOnly.channel_fields_reverted).toEqual(['title']);
       expect(rbTitleOnly.channel.instructions).toBe('Use concise bullet points.');
     });
@@ -1582,7 +1577,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // v2: initial publish with duration
       const pub1 = await publishItems(env.DB, 'podcast-chan', [ep]);
-      expect(pub1.version).toBe(2);
+      expect(pub1.version).toBe(tv(2));
       expect(pub1.inserted).toBe(1);
 
       const listed1 = await listItems(env.DB, 'podcast-chan');
@@ -1595,7 +1590,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
       // Identical duration -> no-op (version stays 2)
       const noop = await publishItems(env.DB, 'podcast-chan', [ep]);
-      expect(noop.version).toBe(2);
+      expect(noop.version).toBe(tv(2));
       expect(noop.unchanged).toBe(1);
       expect(noop.updated).toBe(0);
 
@@ -1611,7 +1606,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           },
         },
       ]);
-      expect(pub2.version).toBe(3);
+      expect(pub2.version).toBe(tv(3));
       expect(pub2.updated).toBe(1);
       expect(pub2.unchanged).toBe(0);
 
@@ -1619,8 +1614,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(listed2[0]?.enclosure?.duration).toBe(1260);
 
       // v4: rollback to v2 restores duration 1200
-      const rb = await rollbackChannel(env.DB, 'podcast-chan', 2);
-      expect(rb.version).toBe(4);
+      const rb = await rollbackChannel(env.DB, 'podcast-chan', tv(2));
+      expect(rb.version).toBe(tv(4));
       expect(rb.items_reverted).toBe(1);
       const listed3 = await listItems(env.DB, 'podcast-chan');
       expect(listed3[0]?.enclosure?.duration).toBe(1200);
@@ -1709,7 +1704,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
         tags: [],
       });
       expect(recreated.created).toBe(true);
-      expect(recreated.version).toBe(1);
+      expect(recreated.version).toBe(tv(1));
     });
 
     it('scheduled handler purges expired archived channels', async () => {
@@ -1765,12 +1760,12 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
 
   describe('global instructions (settings table)', () => {
     it('supports unconfigured v0, set v1, no-op v1, update v2, clear v3, clear no-op v3, re-set v4', async () => {
-      // Unconfigured state -> v0
+      // Unconfigured state -> null version
       const initial = await getGlobalInstructions(env.DB);
       expect(initial).toEqual({
         configured: false,
         instructions: null,
-        version: 0,
+        version: null,
         updated_at: null,
       });
 
@@ -1779,7 +1774,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(clearUnconfigured).toEqual({
         configured: false,
         instructions: null,
-        version: 0,
+        version: null,
         updated_at: null,
         changed: false,
       });
@@ -1794,14 +1789,14 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       const v1 = await setGlobalInstructions(env.DB, '  Use concise Markdown summaries.  ');
       expect(v1.configured).toBe(true);
       expect(v1.instructions).toBe('Use concise Markdown summaries.');
-      expect(v1.version).toBe(1);
+      expect(v1.version).toBe(tv(1));
       expect(v1.changed).toBe(true);
       expect(v1.updated_at).toBeTruthy();
 
       expect(await getGlobalInstructions(env.DB)).toEqual({
         configured: true,
         instructions: 'Use concise Markdown summaries.',
-        version: 1,
+        version: tv(1),
         updated_at: v1.updated_at,
       });
 
@@ -1810,7 +1805,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(noopV1).toEqual({
         configured: true,
         instructions: 'Use concise Markdown summaries.',
-        version: 1,
+        version: tv(1),
         updated_at: v1.updated_at,
         changed: false,
       });
@@ -1819,21 +1814,21 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       const v2 = await setGlobalInstructions(env.DB, 'Always include source attribution.');
       expect(v2.configured).toBe(true);
       expect(v2.instructions).toBe('Always include source attribution.');
-      expect(v2.version).toBe(2);
+      expect(v2.version).toBe(tv(2));
       expect(v2.changed).toBe(true);
 
       // Clear to null -> v3 (row retained for monotonic version)
       const v3 = await setGlobalInstructions(env.DB, null);
       expect(v3.configured).toBe(false);
       expect(v3.instructions).toBeNull();
-      expect(v3.version).toBe(3);
+      expect(v3.version).toBe(tv(3));
       expect(v3.changed).toBe(true);
       expect(v3.updated_at).toBeTruthy();
 
       expect(await getGlobalInstructions(env.DB)).toEqual({
         configured: false,
         instructions: null,
-        version: 3,
+        version: tv(3),
         updated_at: v3.updated_at,
       });
 
@@ -1842,7 +1837,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(noopV3).toEqual({
         configured: false,
         instructions: null,
-        version: 3,
+        version: tv(3),
         updated_at: v3.updated_at,
         changed: false,
       });
@@ -1851,7 +1846,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       const v4 = await setGlobalInstructions(env.DB, 'Back with new global rules.');
       expect(v4.configured).toBe(true);
       expect(v4.instructions).toBe('Back with new global rules.');
-      expect(v4.version).toBe(4);
+      expect(v4.version).toBe(tv(4));
       expect(v4.changed).toBe(true);
     });
 
@@ -1887,7 +1882,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       const exact = 'a'.repeat(MAX_GLOBAL_INSTRUCTIONS_LENGTH);
       const res = await setGlobalInstructions(env.DB, exact);
       expect(res.configured).toBe(true);
-      expect(res.version).toBe(1);
+      expect(res.version).toBe(tv(1));
       expect(res.instructions).toBe(exact);
     });
   });
@@ -1946,7 +1941,7 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       expect(v4.channel.previous_status).toBeNull();
 
       // Rollback from v4 to v3 (archived)
-      const rb = await rollbackChannel(env.DB, 'arch-rb', 3);
+      const rb = await rollbackChannel(env.DB, 'arch-rb', tv(3));
       expect(rb.channel.status).toBe('archived');
       expect(rb.channel.previous_status).toBe('paused');
       expect(rb.channel.archived_at).toBe(olderArchivedAt);
@@ -1996,8 +1991,8 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
           env.DB.prepare(
             `INSERT INTO channels (
               slug, title, description, tags_json, language, max_items,
-              status, version, version_tag, created_at, updated_at
-            ) VALUES (?, ?, ?, '["bulk"]', 'en-US', 10, 'active', 1, '2026.05.01.1', ?, ?)`,
+              status, version, created_at, updated_at
+            ) VALUES (?, ?, ?, '["bulk"]', 'en-US', 10, 'active', '2026.05.01.1', ?, ?)`,
           ).bind(slug, `Bulk ${i}`, `Desc ${i}`, now, now),
         );
         itemStmts.push(

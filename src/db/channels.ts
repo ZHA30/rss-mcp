@@ -13,7 +13,7 @@ import {
   rowToItemSnapshot,
 } from './types.js';
 import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
-import { computeNextVersionTag } from './version-tag.js';
+import { computeNextVersion } from './version-tag.js';
 
 export { DbError, type DbErrorCode, withOptimisticRetry };
 
@@ -53,15 +53,13 @@ export interface UpsertChannelInput {
 export interface UpsertChannelResult {
   channel: Channel;
   created: boolean;
-  version: number;
-  version_tag: string;
+  version: string;
   pruned?: number;
 }
 
 export interface SetChannelStatusResult {
   channel: Channel;
-  version: number;
-  version_tag: string;
+  version: string;
 }
 
 export function channelToMetaSnapshot(channel: Channel): ChannelMetaSnapshot {
@@ -88,10 +86,10 @@ export function buildPruneRevisionsStmt(
     .prepare(
       `DELETE FROM revisions
        WHERE channel_slug = ?
-         AND version NOT IN (
-           SELECT version FROM revisions
+         AND id NOT IN (
+           SELECT id FROM revisions
            WHERE channel_slug = ?
-           ORDER BY version DESC
+           ORDER BY id DESC
            LIMIT ?
          )`,
     )
@@ -421,7 +419,7 @@ export async function upsertChannel(
         typeof input.instructions === 'string' ? input.instructions.trim() : null;
       const language = input.language!.trim();
       const max_items = input.max_items!;
-      const versionTag = await computeNextVersionTag(db, input.slug, nowDate, undefined, timeZone);
+      const version = await computeNextVersion(db, input.slug, nowDate, undefined, timeZone);
 
       const createdChannel: Channel = {
         slug: input.slug,
@@ -436,8 +434,7 @@ export async function upsertChannel(
         max_items,
         status: 'active',
         archived_at: null,
-        version: 1,
-        version_tag: versionTag,
+        version,
         last_published_at: null,
         created_at: now,
         updated_at: now,
@@ -456,9 +453,9 @@ export async function upsertChannel(
             .prepare(
               `INSERT INTO channels (
                 slug, title, description, tags_json, site_url, image_url, ttl, instructions, language,
-                max_items, status, archived_at, version, version_tag,
+                max_items, status, archived_at, version,
                 last_published_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .bind(
               createdChannel.slug,
@@ -474,20 +471,18 @@ export async function upsertChannel(
               createdChannel.status,
               createdChannel.archived_at,
               createdChannel.version,
-              createdChannel.version_tag,
               createdChannel.last_published_at,
               createdChannel.created_at,
               createdChannel.updated_at,
             ),
           db
             .prepare(
-              `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)`,
             )
             .bind(
               createdChannel.slug,
-              1,
-              createdChannel.version_tag,
+              createdChannel.version,
               'create_channel',
               `Created channel "${createdChannel.title}"`,
               JSON.stringify(diff),
@@ -503,7 +498,7 @@ export async function upsertChannel(
         throw err;
       }
 
-      return { channel: createdChannel, created: true, version: 1, version_tag: versionTag };
+      return { channel: createdChannel, created: true, version };
     }
 
     // Patch existing channel
@@ -596,7 +591,6 @@ export async function upsertChannel(
         channel: existing,
         created: false,
         version: existing.version,
-        version_tag: existing.version_tag,
       };
     }
 
@@ -629,12 +623,11 @@ export async function upsertChannel(
       }
     }
 
-    const newVersion = existing.version + 1;
-    const newVersionTag = await computeNextVersionTag(
+    const newVersion = await computeNextVersion(
       db,
       existing.slug,
       nowDate,
-      existing.version_tag,
+      existing.version,
       timeZone,
     );
     const diff: RevisionDiff = {
@@ -653,7 +646,7 @@ export async function upsertChannel(
           .prepare(
             `UPDATE channels
              SET title = ?, description = ?, tags_json = ?, site_url = ?, image_url = ?, ttl = ?, instructions = ?, language = ?,
-                 max_items = ?, version = version + 1, version_tag = ?, updated_at = ?
+                 max_items = ?, version = ?, updated_at = ?
              WHERE slug = ? AND version = ?`,
           )
           .bind(
@@ -666,7 +659,7 @@ export async function upsertChannel(
             nextInstructions,
             nextLanguage,
             nextMaxItems,
-            newVersionTag,
+            newVersion,
             now,
             existing.slug,
             existing.version,
@@ -674,13 +667,12 @@ export async function upsertChannel(
         ...pruneStmts,
         db
           .prepare(
-            `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             existing.slug,
             newVersion,
-            newVersionTag,
             'update_channel',
             summary,
             JSON.stringify(diff),
@@ -704,7 +696,6 @@ export async function upsertChannel(
       language: nextLanguage,
       max_items: nextMaxItems,
       version: newVersion,
-      version_tag: newVersionTag,
       updated_at: now,
     };
 
@@ -712,7 +703,6 @@ export async function upsertChannel(
       channel: updatedChannel,
       created: false,
       version: newVersion,
-      version_tag: newVersionTag,
       ...(prunedItemDiffs.length > 0 ? { pruned: prunedItemDiffs.length } : {}),
     };
   });
@@ -734,17 +724,16 @@ export async function setChannelStatus(
   return withOptimisticRetry(async () => {
     const existing = await requireChannel(db, slug);
     if (existing.status === status) {
-      return { channel: existing, version: existing.version, version_tag: existing.version_tag };
+      return { channel: existing, version: existing.version };
     }
 
-    const newVersion = existing.version + 1;
     const nowDate = new Date();
     const now = nowDate.toISOString();
-    const newVersionTag = await computeNextVersionTag(
+    const newVersion = await computeNextVersion(
       db,
       existing.slug,
       nowDate,
-      existing.version_tag,
+      existing.version,
       timeZone,
     );
     const nextArchivedAt = status === 'archived' ? now : null;
@@ -772,27 +761,26 @@ export async function setChannelStatus(
         db
           .prepare(
             `UPDATE channels
-             SET status = ?, previous_status = ?, archived_at = ?, version = version + 1, version_tag = ?, updated_at = ?
+             SET status = ?, previous_status = ?, archived_at = ?, version = ?, updated_at = ?
              WHERE slug = ? AND version = ?`,
           )
           .bind(
             status,
             nextPreviousStatus,
             nextArchivedAt,
-            newVersionTag,
+            newVersion,
             now,
             existing.slug,
             existing.version,
           ),
         db
           .prepare(
-            `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             existing.slug,
             newVersion,
-            newVersionTag,
             'set_status',
             `Changed status from ${existing.status} to ${status}`,
             JSON.stringify(diff),
@@ -810,11 +798,10 @@ export async function setChannelStatus(
       previous_status: nextPreviousStatus,
       archived_at: nextArchivedAt,
       version: newVersion,
-      version_tag: newVersionTag,
       updated_at: now,
     };
 
-    return { channel: updatedChannel, version: newVersion, version_tag: newVersionTag };
+    return { channel: updatedChannel, version: newVersion };
   });
 }
 
@@ -825,7 +812,7 @@ export async function unarchiveChannel(
 ): Promise<SetChannelStatusResult> {
   const existing = await requireChannel(db, slug);
   if (existing.status !== 'archived') {
-    return { channel: existing, version: existing.version, version_tag: existing.version_tag };
+    return { channel: existing, version: existing.version };
   }
   const target: ChannelStatus =
     existing.previous_status === 'active' || existing.previous_status === 'paused'

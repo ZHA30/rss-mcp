@@ -16,8 +16,7 @@ export interface ChannelModel {
   previous_status?: 'active' | 'paused' | null;
   archived_at: string | null;
   purge_after: string | null;
-  version: number;
-  version_tag: string;
+  version: string;
   last_published_at: string | null;
   created_at: string;
   updated_at: string;
@@ -28,7 +27,7 @@ export interface ChannelModel {
 
 export interface GlobalInstructionsModel {
   configured: boolean;
-  version: number;
+  version: string | null;
   updated_at: string | null;
   instructions: string | null;
   max_length: number;
@@ -43,8 +42,7 @@ export type RevisionAction =
   | 'rollback';
 
 export interface RevisionItem {
-  version: number;
-  version_tag: string;
+  version: string;
   action: RevisionAction;
   summary: string;
   created_at: string;
@@ -65,7 +63,7 @@ export interface RevisionItem {
     from: ChannelStatus;
     to: ChannelStatus;
   };
-  rolled_back_to?: number;
+  rolled_back_to?: string;
 }
 
 export interface ItemEnclosure {

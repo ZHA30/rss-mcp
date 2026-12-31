@@ -66,7 +66,7 @@ function safeStorageSet(key: string, value: string): void {
 function emptyGlobalInstructions(): GlobalInstructionsModel {
   return {
     configured: false,
-    version: 0,
+    version: null,
     updated_at: null,
     instructions: null,
     max_length: MAX_GLOBAL_INSTRUCTIONS,
@@ -1356,6 +1356,10 @@ export class RssMcpApp extends LitElement {
   };
 
   private syncDocumentTitle() {
+    if (this.authLoading) {
+      document.title = 'RSS MCP';
+      return;
+    }
     if (this.oauthAuthorizeParams) {
       document.title = t('title.oauthAuthorize');
       return;
@@ -1573,7 +1577,7 @@ export class RssMcpApp extends LitElement {
   }
 
   private async handleRollbackChannel(
-    e: CustomEvent<{ slug: string; targetVersion: number }>,
+    e: CustomEvent<{ slug: string; targetVersion: string }>,
   ) {
     const { slug, targetVersion } = e.detail;
     try {
@@ -1592,8 +1596,8 @@ export class RssMcpApp extends LitElement {
       this.globalInstructions = next;
       this.showSnackbar(
         next.configured
-          ? t('toast.savedVersion', { version: next.version })
-          : t('toast.clearedVersion', { version: next.version }),
+          ? t('toast.savedVersion', { version: next.version ?? '' })
+          : t('toast.clearedVersion', { version: next.version ?? '' }),
       );
     } catch (err) {
       this.handleApiError(err);

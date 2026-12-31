@@ -8,7 +8,7 @@ export function isOptimisticLockError(err: unknown): boolean {
   return err.message.includes('UNIQUE constraint failed') && err.message.includes('revisions');
 }
 
-function conflictError(slug: string, expectedVersion: number): DbError {
+function conflictError(slug: string, expectedVersion: string): DbError {
   return new DbError('CONFLICT', `Channel "${slug}" was modified concurrently. Please retry.`, {
     channel: slug,
     expected_version: expectedVersion,
@@ -29,7 +29,7 @@ export async function executeOptimisticBatch(
   db: D1Database,
   stmts: D1PreparedStatement[],
   slug: string,
-  expectedVersion: number,
+  expectedVersion: string,
   channelUpdateIndex = 0,
 ): Promise<D1Result[]> {
   let results: D1Result[];

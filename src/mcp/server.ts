@@ -164,7 +164,7 @@ function formatGlobalInstructionsMeta(global: GlobalInstructions) {
 
 function formatGlobalInstructionsBrief(
   global: GlobalInstructions,
-  knownGlobalVersion?: number,
+  knownGlobalVersion?: string,
 ) {
   const length = global.instructions?.length ?? 0;
   const quota = {
@@ -220,7 +220,6 @@ function formatCompactRevision(rev: RevisionRecord) {
 
   return {
     version: rev.version,
-    version_tag: rev.version_tag,
     action: rev.action,
     summary: rev.summary,
     created_at: rev.created_at,
@@ -403,7 +402,6 @@ export function createMcpServer(
         return mcpOk({
           created: result.created,
           version: result.version,
-          version_tag: result.version_tag,
           pruned: result.pruned ?? 0,
           channel: await formatChannelWithUrls(result.channel, origin, feedToken),
         });
@@ -436,7 +434,6 @@ export function createMcpServer(
           archived_at: result.channel.archived_at,
           purge_after: computePurgeAfter(result.channel.archived_at),
           version: result.version,
-          version_tag: result.version_tag,
         });
       } catch (err) {
         return handleToolError(err);
@@ -516,7 +513,7 @@ export function createMcpServer(
     'publish_items',
     {
       description:
-        'Publish or update 1 to 20 items per call (5–10 recommended for long HTML articles) to an existing active RSS channel. Each item requires title plus exactly one of content_md (Markdown) or content_html (raw HTML sanitized directly), and supports full RSS 2.0 optional fields. Returns per-item action (inserted/updated/unchanged), published_at_source, and new version_tag.',
+        'Publish or update 1 to 20 items per call (5–10 recommended for long HTML articles) to an existing active RSS channel. Each item requires title plus exactly one of content_md (Markdown) or content_html (raw HTML sanitized directly), and supports full RSS 2.0 optional fields. Returns per-item action (inserted/updated/unchanged), published_at_source, and new version.',
       inputSchema: publishItemsShape,
       annotations: {
         readOnlyHint: false,
@@ -587,7 +584,6 @@ export function createMcpServer(
         return mcpOk({
           channel: result.channel.slug,
           version: result.version,
-          version_tag: result.version_tag,
           inserted: result.inserted,
           updated: result.updated,
           unchanged: result.unchanged,
@@ -629,7 +625,6 @@ export function createMcpServer(
         return mcpOk({
           channel: result.channel.slug,
           version: result.version,
-          version_tag: result.version_tag,
           deleted_count: result.deleted.length,
           deleted: result.deleted.map((d) => ({
             guid: d.guid,
@@ -669,9 +664,7 @@ export function createMcpServer(
         return mcpOk({
           channel: result.channel.slug,
           version: result.version,
-          version_tag: result.version_tag,
           rolled_back_to: result.rolled_back_to,
-          rolled_back_to_tag: result.rolled_back_to_tag ?? null,
           dry_run: result.dry_run,
           items_restored: result.items_restored,
           items_reverted: result.items_reverted,
@@ -727,7 +720,7 @@ export function createMcpServer(
     },
     async (args) => {
       try {
-        const result = await setGlobalInstructions(env.DB, args.instructions);
+        const result = await setGlobalInstructions(env.DB, args.instructions, timeZone);
         return mcpOk({
           ...formatGlobalInstructionsMeta(result),
           changed: result.changed,

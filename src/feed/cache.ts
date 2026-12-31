@@ -1,7 +1,7 @@
 import type { Channel } from '../db/types';
 
-export function buildEtag(slug: string, format: 'xml' | 'json', version: number): string {
-  return `"rss-${slug}-${format}-v${version}"`;
+export function buildEtag(slug: string, format: 'xml' | 'json', version: string): string {
+  return `"rss-${slug}-${format}-${version}"`;
 }
 
 function stripWeakPrefix(etag: string): string {

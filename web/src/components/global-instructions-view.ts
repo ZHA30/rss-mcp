@@ -66,6 +66,8 @@ export class RssGlobalInstructionsView extends LitElement {
       font-weight: 500;
       line-height: 1;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .meta-pill.accent {
@@ -262,7 +264,9 @@ export class RssGlobalInstructionsView extends LitElement {
       <div class="header">
         <h1>${t('global.title')}</h1>
         <div class="meta-group">
-          <span class="meta-pill accent">v${this.model.version}</span>
+          ${this.model.version
+            ? html`<span class="meta-pill accent">${this.model.version}</span>`
+            : null}
           <span class="meta-pill">
             <md-icon aria-hidden="true">schedule</md-icon>
             ${this.model.configured
@@ -333,7 +337,7 @@ export class RssGlobalInstructionsView extends LitElement {
       <md-dialog id="clear-dialog">
         <div slot="headline">${t('global.clearHeadline')}</div>
         <div slot="content">
-          ${t('global.clearContent', { version: this.model.version + 1 })}
+          ${t('global.clearContent')}
         </div>
         <div slot="actions">
           <md-outlined-button @click=${() => this.clearDialog?.close()}>

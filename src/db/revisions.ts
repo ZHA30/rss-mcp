@@ -20,14 +20,12 @@ import {
   rowToItemSnapshot,
   sourcesEqual,
 } from './types.js';
-import { computeNextVersionTag } from './version-tag.js';
+import { computeNextVersion } from './version-tag.js';
 
 export interface RollbackResult {
   channel: Channel;
-  version: number;
-  version_tag: string;
-  rolled_back_to: number;
-  rolled_back_to_tag?: string;
+  version: string;
+  rolled_back_to: string;
   dry_run: boolean;
   items_restored: number;
   items_reverted: number;
@@ -44,7 +42,6 @@ function rowToRevisionRecord(row: RevisionRow): RevisionRecord {
   }
   return {
     version: row.version,
-    version_tag: row.version_tag,
     action: row.action,
     summary: row.summary,
     diff,
@@ -83,7 +80,7 @@ export async function listRevisions(
     .prepare(
       `SELECT * FROM revisions
        WHERE channel_slug = ?
-       ORDER BY version DESC
+       ORDER BY id DESC
        LIMIT ?`,
     )
     .bind(slug, limit)
@@ -95,7 +92,7 @@ export async function listRevisions(
 export async function rollbackChannel(
   db: D1Database,
   slug: string,
-  targetVersion?: number | string,
+  targetVersion?: string,
   timeZone?: string,
   dryRun = false,
 ): Promise<RollbackResult> {
@@ -110,101 +107,86 @@ export async function rollbackChannel(
       );
     }
 
-    let target: number;
-    let rolledBackToTag: string | undefined;
-
-    if (typeof targetVersion === 'string') {
-      const tag = targetVersion.trim();
-      const matched = await db
-        .prepare(
-          `SELECT version, version_tag FROM revisions
-           WHERE channel_slug = ? AND version_tag = ?
-           ORDER BY version DESC
-           LIMIT 1`,
-        )
-        .bind(slug, tag)
-        .first<{ version: number; version_tag: string }>();
-
-      if (!matched) {
-        const { results: recentRows } = await db
-          .prepare(
-            `SELECT version, version_tag FROM revisions
-             WHERE channel_slug = ?
-             ORDER BY version DESC
-             LIMIT 10`,
-          )
-          .bind(slug)
-          .all<{ version: number; version_tag: string }>();
-
+    let targetRow: { id: number; version: string } | null = null;
+    if (targetVersion !== undefined) {
+      const targetStr = targetVersion.trim();
+      if (!targetStr || targetStr === channel.version) {
         throw new DbError(
-          'REVISION_NOT_FOUND',
-          `Revision with version_tag "${tag}" not found for channel "${slug}".`,
-          {
-            channel: slug,
-            target_version: tag,
-            available_revisions: recentRows,
-          },
+          'INVALID_ROLLBACK',
+          `Invalid target version "${targetStr}" for channel "${slug}" (current version: ${channel.version}).`,
+          { channel: slug, target_version: targetStr, current_version: channel.version },
         );
       }
 
-      target = matched.version;
-      rolledBackToTag = matched.version_tag;
-    } else {
-      target = targetVersion ?? channel.version - 1;
-    }
-
-    if (!Number.isInteger(target) || target < 1 || target >= channel.version) {
-      throw new DbError(
-        'INVALID_ROLLBACK',
-        `Invalid target version ${target} for channel "${slug}" (current version: ${channel.version}). Must satisfy 1 <= targetVersion < ${channel.version}.`,
-        { channel: slug, target_version: target, current_version: channel.version },
-      );
-    }
-
-    if (rolledBackToTag === undefined) {
-      const targetRow = await db
+      targetRow = await db
         .prepare(
-          `SELECT version_tag FROM revisions
+          `SELECT id, version FROM revisions
            WHERE channel_slug = ? AND version = ?
            LIMIT 1`,
         )
-        .bind(slug, target)
-        .first<{ version_tag: string }>();
-      if (targetRow?.version_tag) {
-        rolledBackToTag = targetRow.version_tag;
+        .bind(slug, targetStr)
+        .first<{ id: number; version: string }>();
+
+      if (!targetRow) {
+        const { results: recentRows } = await db
+          .prepare(
+            `SELECT version FROM revisions
+             WHERE channel_slug = ?
+             ORDER BY id DESC
+             LIMIT 10`,
+          )
+          .bind(slug)
+          .all<{ version: string }>();
+
+        throw new DbError(
+          'REVISION_NOT_FOUND',
+          `Revision "${targetStr}" not found for channel "${slug}".`,
+          {
+            channel: slug,
+            target_version: targetStr,
+            available_revisions: recentRows.map((r) => r.version),
+          },
+        );
+      }
+    } else {
+      targetRow = await db
+        .prepare(
+          `SELECT id, version FROM revisions
+           WHERE channel_slug = ?
+           ORDER BY id DESC
+           LIMIT 1 OFFSET 1`,
+        )
+        .bind(slug)
+        .first<{ id: number; version: string }>();
+
+      if (!targetRow) {
+        throw new DbError(
+          'INVALID_ROLLBACK',
+          `Channel "${slug}" has no previous revision to roll back to (current version: ${channel.version}).`,
+          { channel: slug, current_version: channel.version },
+        );
       }
     }
 
-    const expectedCount = channel.version - target;
     const { results: revRows } = await db
       .prepare(
         `SELECT * FROM revisions
-         WHERE channel_slug = ? AND version > ? AND version <= ?
-         ORDER BY version DESC`,
+         WHERE channel_slug = ? AND id > ?
+         ORDER BY id DESC`,
       )
-      .bind(slug, target, channel.version)
+      .bind(slug, targetRow.id)
       .all<RevisionRow>();
 
-    const revisions = revRows.map(rowToRevisionRecord);
-
-    // Verify contiguous revision chain in (target, channel.version]
-    let contiguous = revisions.length === expectedCount;
-    if (contiguous) {
-      for (let i = 0; i < expectedCount; i++) {
-        if (revisions[i]?.version !== channel.version - i) {
-          contiguous = false;
-          break;
-        }
-      }
-    }
-
-    if (!contiguous) {
+    if (revRows.length === 0) {
       throw new DbError(
         'INVALID_ROLLBACK',
-        `Cannot rollback channel "${slug}" to version ${target}: required revisions (${target + 1}..${channel.version}) are not all available in history (max retained: ${MAX_REVISIONS}).`,
-        { channel: slug, target_version: target, current_version: channel.version },
+        `Cannot rollback channel "${slug}" to version "${targetRow.version}": no newer revisions found.`,
+        { channel: slug, target_version: targetRow.version, current_version: channel.version },
       );
     }
+
+    const target = targetRow.version;
+    const revisions = revRows.map(rowToRevisionRecord);
 
     // 1. Compute target channel metadata by replaying inverse channel diffs
     const currentMeta: ChannelMetaSnapshot = {
@@ -483,9 +465,7 @@ export async function rollbackChannel(
       return {
         channel,
         version: channel.version,
-        version_tag: channel.version_tag,
         rolled_back_to: target,
-        ...(rolledBackToTag ? { rolled_back_to_tag: rolledBackToTag } : {}),
         dry_run: true,
         items_restored: itemsRestored,
         items_reverted: itemsReverted,
@@ -494,12 +474,11 @@ export async function rollbackChannel(
       };
     }
 
-    const newVersion = channel.version + 1;
-    const newVersionTag = await computeNextVersionTag(
+    const newVersion = await computeNextVersion(
       db,
       slug,
       nowDate,
-      channel.version_tag,
+      channel.version,
       timeZone,
     );
 
@@ -516,7 +495,7 @@ export async function rollbackChannel(
       rollbackDiff.items = rollbackItemDiffs;
     }
 
-    const summary = `Rolled back channel from v${channel.version} to v${target}`;
+    const summary = `Rolled back channel from ${channel.version} to ${target}`;
 
     const channelUpdateIndex = stmts.length;
     stmts.push(
@@ -525,7 +504,7 @@ export async function rollbackChannel(
           `UPDATE channels
            SET title = ?, description = ?, tags_json = ?, site_url = ?, image_url = ?, ttl = ?, instructions = ?, language = ?,
                max_items = ?, status = ?, previous_status = ?, archived_at = ?,
-               version = version + 1, version_tag = ?, updated_at = ?
+               version = ?, updated_at = ?
            WHERE slug = ? AND version = ?`,
         )
         .bind(
@@ -541,17 +520,17 @@ export async function rollbackChannel(
           targetMeta.status,
           targetMeta.previous_status ?? null,
           targetMeta.archived_at ?? null,
-          newVersionTag,
+          newVersion,
           now,
           slug,
           channel.version,
         ),
       db
         .prepare(
-          `INSERT INTO revisions (channel_slug, version, version_tag, action, summary, diff_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .bind(slug, newVersion, newVersionTag, 'rollback', summary, JSON.stringify(rollbackDiff), now),
+        .bind(slug, newVersion, 'rollback', summary, JSON.stringify(rollbackDiff), now),
       buildPruneRevisionsStmt(db, slug, MAX_REVISIONS),
     );
 
@@ -572,16 +551,13 @@ export async function rollbackChannel(
       previous_status: targetMeta.previous_status ?? null,
       archived_at: targetMeta.archived_at ?? null,
       version: newVersion,
-      version_tag: newVersionTag,
       updated_at: now,
     };
 
     return {
       channel: updatedChannel,
       version: newVersion,
-      version_tag: newVersionTag,
       rolled_back_to: target,
-      ...(rolledBackToTag ? { rolled_back_to_tag: rolledBackToTag } : {}),
       dry_run: false,
       items_restored: itemsRestored,
       items_reverted: itemsReverted,

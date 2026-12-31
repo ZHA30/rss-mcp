@@ -62,9 +62,8 @@ export interface ChannelDetailResponse {
 
 export interface RollbackApiResponse {
   channel: ChannelModel;
-  version: number;
-  version_tag: string;
-  rolled_back_to: number;
+  version: string;
+  rolled_back_to: string;
   dry_run: boolean;
   items_restored: number;
   items_reverted: number;
@@ -129,7 +128,7 @@ export const api = {
       },
     ),
 
-  rollbackChannel: (slug: string, targetVersion: number, dryRun = false) =>
+  rollbackChannel: (slug: string, targetVersion: string, dryRun = false) =>
     request<RollbackApiResponse>(
       `/api/admin/channels/${encodeURIComponent(slug)}/rollback`,
       {

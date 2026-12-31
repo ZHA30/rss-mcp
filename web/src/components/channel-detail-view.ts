@@ -436,6 +436,8 @@ export class RssChannelDetailView extends LitElement {
       font-size: 12px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .rev-tag {
@@ -1241,9 +1243,7 @@ export class RssChannelDetailView extends LitElement {
 
           <h1>${this.channel.title}</h1>
           <div class="header-badges">
-            <span class="header-pill accent" title=${this.channel.version_tag}>
-              v${this.channel.version}
-            </span>
+            <span class="header-pill accent">${this.channel.version}</span>
             <span class="header-pill">
               <span class="mini-ring">
                 <md-circular-progress
@@ -1516,7 +1516,7 @@ export class RssChannelDetailView extends LitElement {
                         : html`
                             <div class="rev-list" role="list">
                               ${this.revisions.map((rev) => {
-                                const isCurrent = rev.version >= this.channel.version;
+                                const isCurrent = rev.version === this.channel.version;
                                 return html`
                                   <div
                                     class="rev-row ${isCurrent ? 'is-current' : ''}"
@@ -1536,8 +1536,7 @@ export class RssChannelDetailView extends LitElement {
                                       </span>
                                       <div class="rev-body">
                                         <div class="rev-top">
-                                          <span class="rev-ver-pill">v${rev.version}</span>
-                                          <span class="rev-tag">${rev.version_tag}</span>
+                                          <span class="rev-ver-pill">${rev.version}</span>
                                           <span class="tag-pill">
                                             ${formatRevisionAction(rev.action)}
                                           </span>
@@ -1734,10 +1733,8 @@ export class RssChannelDetailView extends LitElement {
           ${this.pendingRollbackTarget
             ? html`
                 <div>
-                  <strong class="mono">v${this.channel.version}</strong> →
-                  <strong class="mono">v${this.pendingRollbackTarget.version}</strong>
-                  (${t('detail.rollbackTarget')}
-                  <strong class="mono">v${this.channel.version + 1}</strong>)
+                  <strong class="mono">${this.channel.version}</strong> →
+                  <strong class="mono">${this.pendingRollbackTarget.version}</strong>
                 </div>
 
                 ${this.loadingRollbackPreview

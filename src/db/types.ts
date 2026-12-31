@@ -76,8 +76,7 @@ export interface ChannelRow {
   status: ChannelStatus;
   previous_status?: 'active' | 'paused' | null;
   archived_at: string | null;
-  version: number;
-  version_tag: string;
+  version: string;
   last_published_at: string | null;
   created_at: string;
   updated_at: string;
@@ -97,8 +96,7 @@ export interface Channel {
   status: ChannelStatus;
   previous_status?: 'active' | 'paused' | null;
   archived_at: string | null;
-  version: number;
-  version_tag: string;
+  version: string;
   last_published_at: string | null;
   created_at: string;
   updated_at: string;
@@ -179,14 +177,13 @@ export interface RevisionDiff {
     after: Partial<ChannelMetaSnapshot>;
   };
   items?: RevisionItemDiff[];
-  rolled_back_to?: number;
+  rolled_back_to?: string;
 }
 
 export interface RevisionRow {
   id: number;
   channel_slug: string;
-  version: number;
-  version_tag: string;
+  version: string;
   action: RevisionAction;
   summary: string;
   diff_json: string;
@@ -194,8 +191,7 @@ export interface RevisionRow {
 }
 
 export interface RevisionRecord {
-  version: number;
-  version_tag: string;
+  version: string;
   action: RevisionAction;
   summary: string;
   diff: RevisionDiff;
@@ -205,14 +201,14 @@ export interface RevisionRecord {
 export interface SettingRow {
   key: string;
   value: string | null;
-  version: number;
+  version: string;
   updated_at: string;
 }
 
 export interface GlobalInstructions {
   configured: boolean;
   instructions: string | null;
-  version: number;
+  version: string | null;
   updated_at: string | null;
 }
 
@@ -248,7 +244,6 @@ export function rowToChannel(row: ChannelRow): Channel {
         : null,
     archived_at: row.archived_at ?? null,
     version: row.version,
-    version_tag: row.version_tag,
     last_published_at: row.last_published_at,
     created_at: row.created_at,
     updated_at: row.updated_at,

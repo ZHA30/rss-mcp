@@ -16,12 +16,12 @@ export const listChannelsShape = {
 export const getChannelShape = {
   channel: z.string().trim().min(1).describe('Channel slug identifier.'),
   known_global_version: z
-    .number()
-    .int()
-    .min(0)
+    .string()
+    .trim()
+    .min(1)
     .optional()
     .describe(
-      'Previously loaded global instructions version (from list_channels, get_global_instructions, or a prior get_channel) to skip repeating unchanged global instructions.',
+      'Previously loaded global instructions version (YYYY.MM.DD.<seq>, from list_channels, get_global_instructions, or a prior get_channel) to skip repeating unchanged global instructions.',
     ),
   known_instructions_hash: z
     .string()
@@ -297,10 +297,12 @@ export const deleteItemsShape = {
 export const rollbackChannelShape = {
   channel: z.string().trim().min(1).describe('Channel slug identifier (must be active or paused).'),
   target_version: z
-    .union([z.number().int().min(1), z.string().trim().min(1)])
+    .string()
+    .trim()
+    .min(1)
     .optional()
     .describe(
-      'Target version to roll back to: either an integer version (>= 1, e.g. 3) or a date-based version_tag (e.g. "2026.12.29.1"). Defaults to current version - 1.',
+      'Target date-based version to roll back to (e.g. "2026.12.29.1"). Defaults to the immediately preceding revision.',
     ),
   dry_run: z
     .boolean()
