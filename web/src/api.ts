@@ -140,6 +140,14 @@ export const api = {
       },
     ),
 
+  deleteArchivedChannel: (slug: string) =>
+    request<{ ok: boolean; slug: string }>(
+      `/api/admin/channels/${encodeURIComponent(slug)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
   rollbackChannel: (slug: string, targetVersion: string, dryRun = false) =>
     request<RollbackApiResponse>(
       `/api/admin/channels/${encodeURIComponent(slug)}/rollback`,

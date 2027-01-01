@@ -303,9 +303,17 @@ export class RssOauthView extends LitElement {
       word-break: break-all;
     }
 
+    .head-scopes,
+    .head-active,
+    .head-expires,
+    .head-actions {
+      text-align: center;
+    }
+
     .col-scopes {
       display: flex;
       flex-wrap: wrap;
+      justify-content: center;
       gap: 6px;
     }
 
@@ -327,13 +335,13 @@ export class RssOauthView extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      text-align: center;
     }
 
     .col-actions {
       display: flex;
       align-items: center;
-      justify-content: flex-start;
-      margin-left: -8px;
+      justify-content: center;
     }
 
     .revoke-icon-btn {
@@ -435,15 +443,18 @@ export class RssOauthView extends LitElement {
       }
       .col-scopes {
         grid-area: scopes;
+        justify-content: flex-start;
       }
       .col-active {
         grid-area: active;
         font-size: 13px;
+        text-align: left;
       }
       .col-expires {
         grid-area: expires;
         font-size: 13px;
         justify-self: end;
+        text-align: right;
       }
       .col-actions {
         grid-area: actions;
@@ -752,10 +763,10 @@ export class RssOauthView extends LitElement {
                 <div role="rowgroup">
                   <div class="table-head" role="row">
                     <div role="columnheader">${t('security.colClient')}</div>
-                    <div role="columnheader">${t('security.colScopes')}</div>
+                    <div class="head-scopes" role="columnheader">${t('security.colScopes')}</div>
                     <div class="head-active" role="columnheader">${t('security.colActive')}</div>
-                    <div role="columnheader">${t('security.colExpires')}</div>
-                    <div role="columnheader">${t('security.colActions')}</div>
+                    <div class="head-expires" role="columnheader">${t('security.colExpires')}</div>
+                    <div class="head-actions" role="columnheader">${t('security.colActions')}</div>
                   </div>
                 </div>
 

@@ -7,6 +7,7 @@ import { ensureSchema } from '../db/schema';
 import {
   computePurgeAfter,
   DbError,
+  deleteArchivedChannel,
   getChannel,
   listChannels,
   listChannelsLite,
@@ -560,6 +561,17 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       ]);
       const serialized = await serializeChannel(result.channel, origin, feedToken, itemCount);
       return c.json({ channel: serialized });
+    } catch (err) {
+      return handleDbError(c, err);
+    }
+  });
+
+  // Permanently delete an archived channel (Web Admin Console only; never exposed via MCP)
+  admin.delete('/channels/:slug', async (c) => {
+    const slug = c.req.param('slug');
+    try {
+      await deleteArchivedChannel(c.env.DB, slug);
+      return c.json({ ok: true, slug });
     } catch (err) {
       return handleDbError(c, err);
     }

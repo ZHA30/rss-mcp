@@ -35,6 +35,7 @@ export class RssChannelDetailView extends LitElement {
 
   @query('#rollback-dialog') private rollbackDialog!: MdDialog;
   @query('#archive-dialog') private archiveDialog!: MdDialog;
+  @query('#delete-dialog') private deleteDialog!: MdDialog;
   @query('#rename-dialog') private renameDialog!: MdDialog;
 
   @state() private activeTab = 0;
@@ -1448,18 +1449,28 @@ export class RssChannelDetailView extends LitElement {
                   })}
                 </span>
               </div>
-              <md-filled-tonal-button
-                @click=${() =>
-                  this.dispatchEvent(
-                    new CustomEvent('unarchive-channel', {
-                      detail: { slug: this.channel.slug },
-                      bubbles: true,
-                      composed: true,
-                    }),
-                  )}
-              >
-                ${t('common.unarchive')}
-              </md-filled-tonal-button>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <md-filled-tonal-button
+                  @click=${() =>
+                    this.dispatchEvent(
+                      new CustomEvent('unarchive-channel', {
+                        detail: { slug: this.channel.slug },
+                        bubbles: true,
+                        composed: true,
+                      }),
+                    )}
+                >
+                  ${t('common.unarchive')}
+                </md-filled-tonal-button>
+                <md-icon-button
+                  class="archive-icon-btn"
+                  aria-label=${t('channels.deleteChannel')}
+                  title=${t('channels.deleteChannel')}
+                  @click=${() => this.deleteDialog?.show()}
+                >
+                  <md-icon aria-hidden="true">delete_forever</md-icon>
+                </md-icon-button>
+              </div>
             </div>
           `
         : null}
@@ -1876,6 +1887,31 @@ export class RssChannelDetailView extends LitElement {
             }}
           >
             ${t('common.archive')}
+          </md-filled-button>
+        </div>
+      </md-dialog>
+
+      <md-dialog id="delete-dialog">
+        <div slot="headline">${t('detail.deleteHeadline', { title: this.channel.title })}</div>
+        <div slot="content">${t('detail.deleteContent')}</div>
+        <div slot="actions">
+          <md-outlined-button @click=${() => this.deleteDialog?.close()}>
+            ${t('common.cancel')}
+          </md-outlined-button>
+          <md-filled-button
+            class="danger-btn"
+            @click=${() => {
+              this.deleteDialog?.close();
+              this.dispatchEvent(
+                new CustomEvent('delete-archived-channel', {
+                  detail: { slug: this.channel.slug },
+                  bubbles: true,
+                  composed: true,
+                }),
+              );
+            }}
+          >
+            ${t('common.delete')}
           </md-filled-button>
         </div>
       </md-dialog>

@@ -89,6 +89,7 @@ export class RssMcpApp extends LitElement {
   readonly i18n = new LocaleController(this);
   @query('rss-channel-create-dialog') private createDialog!: RssChannelCreateDialog;
   @query('#row-archive-dialog') private rowArchiveDialog!: MdDialog;
+  @query('#row-delete-dialog') private rowDeleteDialog!: MdDialog;
   @query('#dirty-guard-dialog') private dirtyDialog!: MdDialog;
   @query('#main-content') private mainEl!: HTMLElement | null;
   @query('.channel-search input') private searchInputEl!: HTMLInputElement | null;
@@ -103,13 +104,14 @@ export class RssMcpApp extends LitElement {
   @state() private detailLoadingSlug: string | null = null;
   @state() private copiedKey = '';
   @state() private oauthAuthorizeParams: OAuthAuthorizeParams | null = null;
-  @state() private statusFilter: StatusFilter = 'all';
+  @state() private statusFilter: StatusFilter = 'active';
   @state() private searchQuery = '';
   @state() private searchFocused = false;
   @state() private activeSuggestionIdx = -1;
   @state() private snackbarMessage = '';
   @state() private snackbarError = false;
   @state() private pendingArchiveChannel: ChannelModel | null = null;
+  @state() private pendingDeleteChannel: ChannelModel | null = null;
 
   @state() private globalInstructions: GlobalInstructionsModel = emptyGlobalInstructions();
   @state() private channels: ChannelModel[] = [];
@@ -1043,6 +1045,10 @@ export class RssMcpApp extends LitElement {
     }
 
     /* Col 3: Last Published / Purge Countdown */
+    .head-updated {
+      text-align: center;
+    }
+
     .col-updated {
       font-family: var(--md-ref-typeface-plain);
       font-size: 14px;
@@ -1050,13 +1056,18 @@ export class RssMcpApp extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      text-align: center;
     }
 
-    /* Col 4: Write Switch / Archived Badge (Left-aligned with column header) */
+    /* Col 4: Write Switch / Archived Badge (Centered symmetrically in column) */
+    .head-status {
+      text-align: center;
+    }
+
     .col-status {
       display: flex;
       align-items: center;
-      justify-content: flex-start;
+      justify-content: center;
     }
 
     .status-badge {
@@ -1082,13 +1093,17 @@ export class RssMcpApp extends LitElement {
       background: var(--app-status-archived-dot);
     }
 
-    /* Col 5: Actions (Fixed 2-slot grid so unarchive aligns directly under archive) */
+    /* Col 5: Actions (Fixed 2-slot grid centered symmetrically under header) */
+    .head-actions {
+      text-align: center;
+    }
+
     .col-actions {
       display: grid;
       grid-template-columns: 40px 40px;
       align-items: center;
+      justify-content: center;
       justify-items: center;
-      margin-left: -8px;
     }
 
     .archive-icon-btn {
@@ -1259,6 +1274,7 @@ export class RssMcpApp extends LitElement {
       .col-updated {
         grid-area: updated;
         display: block;
+        text-align: left;
       }
 
       .col-actions {
@@ -1713,6 +1729,29 @@ export class RssMcpApp extends LitElement {
     void this.unarchiveChannelBySlug(e.detail.slug);
   }
 
+  private async deleteArchivedChannelBySlug(ch: ChannelModel) {
+    try {
+      await api.deleteArchivedChannel(ch.slug);
+      this.channels = this.channels.filter((c) => c.slug !== ch.slug);
+      const { [ch.slug]: _revs, ...restRevs } = this.revisionsBySlug;
+      const { [ch.slug]: _items, ...restItems } = this.itemsBySlug;
+      this.revisionsBySlug = restRevs;
+      this.itemsBySlug = restItems;
+      if (this.selectedSlug === ch.slug) {
+        this.selectedSlug = null;
+        this.syncHash(true);
+      }
+      this.showSnackbar(t('toast.deletedChannel', { title: ch.title }));
+    } catch (err) {
+      this.handleApiError(err);
+    }
+  }
+
+  private handleDeleteArchivedChannel(e: CustomEvent<{ slug: string }>) {
+    const ch = this.channels.find((c) => c.slug === e.detail.slug);
+    if (ch) void this.deleteArchivedChannelBySlug(ch);
+  }
+
   private async handleRollbackChannel(
     e: CustomEvent<{ slug: string; targetVersion: string }>,
   ) {
@@ -1972,12 +2011,6 @@ export class RssMcpApp extends LitElement {
         <div class="empty-state">
           <md-icon aria-hidden="true">rss_feed</md-icon>
           <span>${t('channels.empty')}</span>
-          <div class="header-actions">
-            <md-filled-button @click=${() => this.createDialog?.open()}>
-              <md-icon slot="icon" aria-hidden="true">add</md-icon>
-              ${t('channels.newChannel')}
-            </md-filled-button>
-          </div>
         </div>
       `;
     }
@@ -2189,8 +2222,8 @@ export class RssMcpApp extends LitElement {
                   <div role="columnheader">${t('channels.colChannel')}</div>
                   <div role="columnheader">${t('channels.colCapacity')}</div>
                   <div class="head-updated" role="columnheader">${t('channels.colLastPublished')}</div>
-                  <div role="columnheader">${t('channels.colStatus')}</div>
-                  <div role="columnheader">${t('channels.colActions')}</div>
+                  <div class="head-status" role="columnheader">${t('channels.colStatus')}</div>
+                  <div class="head-actions" role="columnheader">${t('channels.colActions')}</div>
                 </div>
               </div>
 
@@ -2284,13 +2317,23 @@ export class RssMcpApp extends LitElement {
                       <div class="col-actions" role="cell">
                         ${ch.status === 'archived'
                           ? html`
-                              <span aria-hidden="true"></span>
                               <md-icon-button
                                 aria-label=${t('channels.unarchiveChannel')}
                                 title=${t('channels.unarchiveChannel')}
                                 @click=${() => this.unarchiveChannelBySlug(ch.slug)}
                               >
                                 <md-icon aria-hidden="true">unarchive</md-icon>
+                              </md-icon-button>
+                              <md-icon-button
+                                class="archive-icon-btn"
+                                aria-label=${t('channels.deleteChannel')}
+                                title=${t('channels.deleteChannel')}
+                                @click=${() => {
+                                  this.pendingDeleteChannel = ch;
+                                  this.rowDeleteDialog?.show();
+                                }}
+                              >
+                                <md-icon aria-hidden="true">delete_forever</md-icon>
                               </md-icon-button>
                             `
                           : html`
@@ -2408,6 +2451,7 @@ export class RssMcpApp extends LitElement {
         @update-channel=${this.handleUpdateChannel}
         @change-channel-status=${this.handleChannelStatus}
         @unarchive-channel=${this.handleUnarchiveChannel}
+        @delete-archived-channel=${this.handleDeleteArchivedChannel}
         @rollback-channel=${this.handleRollbackChannel}
         @save-global-instructions=${this.handleSaveGlobalInstructions}
         @revoke-oauth=${this.handleRevokeOAuth}
@@ -2547,6 +2591,30 @@ export class RssMcpApp extends LitElement {
               }}
             >
               ${t('common.archive')}
+            </md-filled-button>
+          </div>
+        </md-dialog>
+
+        <md-dialog id="row-delete-dialog">
+          <div slot="headline">
+            ${t('detail.deleteHeadline', { title: this.pendingDeleteChannel?.title ?? '' })}
+          </div>
+          <div slot="content">${t('detail.deleteContent')}</div>
+          <div slot="actions">
+            <md-outlined-button @click=${() => this.rowDeleteDialog?.close()}>
+              ${t('common.cancel')}
+            </md-outlined-button>
+            <md-filled-button
+              class="danger-btn"
+              @click=${() => {
+                if (this.pendingDeleteChannel) {
+                  void this.deleteArchivedChannelBySlug(this.pendingDeleteChannel);
+                }
+                this.pendingDeleteChannel = null;
+                this.rowDeleteDialog?.close();
+              }}
+            >
+              ${t('common.delete')}
             </md-filled-button>
           </div>
         </md-dialog>

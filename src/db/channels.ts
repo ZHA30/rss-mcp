@@ -998,6 +998,49 @@ export async function renameChannel(
   });
 }
 
+export async function deleteArchivedChannel(db: D1Database, slug: string): Promise<void> {
+  const existing = await requireChannel(db, slug);
+  if (existing.status !== 'archived') {
+    throw new DbError(
+      'CHANNEL_NOT_ACTIVE',
+      `Only archived channels can be permanently deleted (channel "${existing.slug}" is ${existing.status}). Archive it first.`,
+      { channel: existing.slug, status: existing.status },
+    );
+  }
+
+  const results = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM channel_leases
+         WHERE channel_slug IN (SELECT slug FROM channels WHERE slug = ? AND status = 'archived')`,
+      )
+      .bind(existing.slug),
+    db
+      .prepare(
+        `DELETE FROM revisions
+         WHERE channel_slug IN (SELECT slug FROM channels WHERE slug = ? AND status = 'archived')`,
+      )
+      .bind(existing.slug),
+    db
+      .prepare(
+        `DELETE FROM items
+         WHERE channel_slug IN (SELECT slug FROM channels WHERE slug = ? AND status = 'archived')`,
+      )
+      .bind(existing.slug),
+    db
+      .prepare("DELETE FROM channels WHERE slug = ? AND status = 'archived'")
+      .bind(existing.slug),
+  ]);
+
+  if ((results[3]?.meta.changes ?? 0) === 0) {
+    throw new DbError(
+      'CONFLICT',
+      `Channel "${existing.slug}" status changed concurrently and was not deleted.`,
+      { channel: existing.slug },
+    );
+  }
+}
+
 export async function purgeExpiredArchivedChannels(
   db: D1Database,
   now = new Date(),

@@ -755,5 +755,38 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
     };
     expect(detailBody.revisions[0]?.renamed_from).toBe('orig-feed');
     expect(detailBody.revisions[0]?.renamed_to).toBe('renamed-feed');
+
+    // Manual hard delete rejects active channels
+    const delActive = await SELF.fetch(`${BASE}/api/admin/channels/renamed-feed`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie, Origin: BASE },
+    });
+    expect(delActive.status).toBe(400);
+
+    // Archive first, then manual hard delete succeeds and cascades
+    const archRes = await SELF.fetch(`${BASE}/api/admin/channels/renamed-feed/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+      body: JSON.stringify({ status: 'archived' }),
+    });
+    expect(archRes.status).toBe(200);
+
+    const delArchived = await SELF.fetch(`${BASE}/api/admin/channels/renamed-feed`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie, Origin: BASE },
+    });
+    expect(delArchived.status).toBe(200);
+
+    const afterDel = await SELF.fetch(`${BASE}/api/admin/channels/renamed-feed`, {
+      headers: { Cookie: cookie },
+    });
+    expect(afterDel.status).toBe(404);
+
+    // Deleting a non-existent channel returns 404
+    const delMissing = await SELF.fetch(`${BASE}/api/admin/channels/renamed-feed`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie, Origin: BASE },
+    });
+    expect(delMissing.status).toBe(404);
   });
 });
