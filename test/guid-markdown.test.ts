@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeUrl, resolveGuid } from '../src/content/guid';
 import {
-  extractFirstImageUrl,
   extractSummary,
   renderMarkdownToSafeHtml,
   sanitizeHtml,
@@ -345,28 +344,6 @@ describe('sanitizeHtml', () => {
     expect(safe).toContain('<ol><li>Bad start</li></ol>');
     expect(safe).toContain('<th colspan="2" rowspan="1">Head</th>');
     expect(safe).toContain('<td>Bad spans</td>');
-  });
-});
-
-describe('extractFirstImageUrl', () => {
-  it('returns the first valid http(s) img src and skips data/relative/data-src attributes', () => {
-    const html = [
-      '<p>Intro</p>',
-      '<img src="data:image/png;base64,abc" alt="inline">',
-      '<img src="/relative/path.png" alt="rel">',
-      '<img data-src="https://ignored.example/lazy.png" src="https://cdn.example.com/hero.jpg?w=800&amp;q=80" alt="hero">',
-      '<img src="https://cdn.example.com/second.jpg" alt="second">',
-    ].join('');
-
-    expect(extractFirstImageUrl(html)).toBe(
-      'https://cdn.example.com/hero.jpg?w=800&q=80',
-    );
-  });
-
-  it('returns null when no safe http(s) img src exists', () => {
-    expect(extractFirstImageUrl('<p>No images here</p>')).toBeNull();
-    expect(extractFirstImageUrl('<img src="javascript:alert(1)">')).toBeNull();
-    expect(extractFirstImageUrl('')).toBeNull();
   });
 });
 

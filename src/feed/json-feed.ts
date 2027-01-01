@@ -1,5 +1,5 @@
 import type { Channel, ItemSnapshot } from '../db/types';
-import { resolveItemImage, resolveItemSummary } from './helpers';
+import { resolveItemSummary } from './helpers';
 import { buildFeedUrl } from './rss';
 
 export interface JsonFeedAuthor {
@@ -71,9 +71,8 @@ export function renderJsonFeed(
       entry.tags = item.categories;
     }
 
-    const effectiveImage = resolveItemImage(item);
-    if (effectiveImage) {
-      entry.image = effectiveImage;
+    if (item.image) {
+      entry.image = item.image;
     }
 
     if (item.enclosure) {

@@ -1,5 +1,5 @@
 import type { Channel, ItemSnapshot } from '../db/types';
-import { resolveItemImage, resolveItemSummary } from './helpers';
+import { resolveItemSummary } from './helpers';
 
 // Strip characters that are illegal in XML 1.0 documents.
 const ILLEGAL_XML_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
@@ -109,7 +109,7 @@ export function renderRssXml(
     if (item.comments) {
       lines.push(`      <comments>${escapeXml(item.comments)}</comments>`);
     }
-    const effectiveImage = resolveItemImage(item);
+    const explicitImage = item.image || null;
     if (item.enclosure) {
       const length = item.enclosure.length ?? 0;
       lines.push(
@@ -135,8 +135,8 @@ export function renderRssXml(
           `      <itunes:duration>${item.enclosure.duration}</itunes:duration>`,
         );
       }
-      if (medium && effectiveImage) {
-        lines.push(`      <itunes:image href="${escapeXml(effectiveImage)}" />`);
+      if (medium && explicitImage) {
+        lines.push(`      <itunes:image href="${escapeXml(explicitImage)}" />`);
       }
     }
     if (item.source) {
@@ -144,11 +144,8 @@ export function renderRssXml(
         `      <source url="${escapeXml(item.source.url)}">${escapeXml(item.source.title)}</source>`,
       );
     }
-    if (effectiveImage) {
-      lines.push(
-        `      <media:content url="${escapeXml(effectiveImage)}" medium="image" />`,
-      );
-      lines.push(`      <media:thumbnail url="${escapeXml(effectiveImage)}" />`);
+    if (explicitImage) {
+      lines.push(`      <media:thumbnail url="${escapeXml(explicitImage)}" />`);
     }
     lines.push(`      <description>${escapeXml(summary)}</description>`);
     lines.push(

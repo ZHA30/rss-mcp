@@ -122,7 +122,7 @@ describe('renderRssXml', () => {
     );
   });
 
-  it('renders full RSS 2.0 item fields (strict email author vs dc:creator, category, comments, enclosure, source, media:content & media:thumbnail)', () => {
+  it('renders full RSS 2.0 item fields (strict email author vs dc:creator, category, comments, enclosure, source & media:thumbnail)', () => {
     const channel = makeChannel({
       tags: [],
       last_published_at: '2026-04-01T12:00:00.000Z',
@@ -174,7 +174,7 @@ describe('renderRssXml', () => {
     expect(xml).not.toContain('<author>@karpathy</author>');
     expect(xml).toContain('<author>bob@example.com</author>');
 
-    // Item categories, comments, enclosure, source, media:content + media:thumbnail (P1-3)
+    // Item categories, comments, enclosure, source, explicit media:thumbnail only (no redundant media:content image, no body fallback)
     expect(xml).toContain('<category>AI &amp; Agents</category>');
     expect(xml).toContain('<category>Release &lt;v2&gt;</category>');
     expect(xml).toContain(
@@ -189,17 +189,17 @@ describe('renderRssXml', () => {
     expect(xml).toContain(
       '<source url="https://upstream.example.com/rss.xml">Upstream &amp; Feed</source>',
     );
-    expect(xml).toContain(
+    expect(xml).not.toContain(
       '<media:content url="https://cdn.example.com/cover.jpg?w=800&amp;h=400" medium="image" />',
     );
     expect(xml).toContain(
       '<media:thumbnail url="https://cdn.example.com/cover.jpg?w=800&amp;h=400" />',
     );
-    // Fallback image extracted from content_html
-    expect(xml).toContain(
+    // Body <img> is NOT auto-extracted into media:content or media:thumbnail
+    expect(xml).not.toContain(
       '<media:content url="https://cdn.example.com/body-img.png?v=1&amp;size=lg" medium="image" />',
     );
-    expect(xml).toContain(
+    expect(xml).not.toContain(
       '<media:thumbnail url="https://cdn.example.com/body-img.png?v=1&amp;size=lg" />',
     );
   });
@@ -297,12 +297,12 @@ describe('renderRssXml', () => {
       '<itunes:image href="https://cdn.example.com/ep1-cover.jpg?size=lg&amp;v=1" />',
     );
 
-    // Video item with duration & fallback image extracted from content_html
+    // Video item with duration does NOT auto-extract body image into itunes:image
     expect(xml).toContain(
       '<media:content url="https://cdn.example.com/clip.mp4" type="video/mp4" medium="video" duration="600" />',
     );
     expect(xml).toContain('<itunes:duration>600</itunes:duration>');
-    expect(xml).toContain(
+    expect(xml).not.toContain(
       '<itunes:image href="https://cdn.example.com/video-poster.png" />',
     );
 
@@ -408,7 +408,7 @@ describe('renderJsonFeed', () => {
         duration_in_seconds: 1845,
       },
     ]);
-    expect(feed.items[1].image).toBe('https://cdn.example.com/inline.jpg');
+    expect(feed.items[1].image).toBeUndefined();
     expect(feed.items[1].attachments).toEqual([
       {
         url: 'https://cdn.example.com/ep2.mp3',

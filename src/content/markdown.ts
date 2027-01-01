@@ -475,36 +475,6 @@ function decodeHtmlEntities(input: string): string {
   );
 }
 
-const IMG_TAG_RE = /<img\b([^>]*)>/gi;
-const SRC_ATTR_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
-
-export function extractFirstImageUrl(html: string): string | null {
-  if (!html) return null;
-
-  IMG_TAG_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = IMG_TAG_RE.exec(html)) !== null) {
-    const attrs = match[1];
-    if (!attrs) continue;
-    const srcMatch = SRC_ATTR_RE.exec(attrs);
-    if (!srcMatch) continue;
-    const rawSrc = srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '';
-    const decoded = decodeHtmlEntities(rawSrc).trim();
-    if (!decoded || /[\u0000-\u001f\u007f]/.test(decoded)) continue;
-
-    try {
-      const parsed = new URL(decoded);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return decoded;
-      }
-    } catch {
-      // Ignore relative or invalid URLs
-    }
-  }
-
-  return null;
-}
-
 function charVisualWidth(codePoint: number): number {
   if (
     (codePoint >= 0x1100 && codePoint <= 0x115f) ||
