@@ -135,3 +135,14 @@ CREATE TABLE IF NOT EXISTS channel_leases (
 );
 
 CREATE INDEX IF NOT EXISTS idx_channel_leases_expires ON channel_leases(expires_at);
+
+-- 9. OAuth 2.1 Rotated Refresh Token Hashes (for replay/reuse detection & grant revocation)
+CREATE TABLE IF NOT EXISTS oauth_used_refresh_tokens (
+  token_hash TEXT PRIMARY KEY,
+  grant_id   TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  FOREIGN KEY (grant_id) REFERENCES oauth_tokens(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_used_rt_grant ON oauth_used_refresh_tokens(grant_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_used_rt_exp ON oauth_used_refresh_tokens(expires_at);

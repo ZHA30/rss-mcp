@@ -28,8 +28,9 @@ let currentLocale: Locale = detectInitialLocale();
 const listeners = new Set<() => void>();
 
 function applyHtmlLang(locale: Locale) {
-  if (typeof document !== 'undefined') {
-    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+  const doc = (globalThis as { document?: { documentElement: { lang: string } } }).document;
+  if (doc) {
+    doc.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
   }
 }
 
@@ -218,6 +219,7 @@ const MESSAGES = {
     'create.errUrl': '必须为合法的 http(s) URL',
     'create.errTtl': '必须为 1–10080 的整数',
     'create.errInstructions': '超出 {max} 字符上限',
+    'create.errTags': '最多 {maxTags} 个标签，每个 1–{maxLen} 字符',
 
     // Channel Detail
     'detail.back': '返回频道列表',
@@ -338,6 +340,7 @@ const MESSAGES = {
     'toast.savedVersion': '已保存（{version}）',
     'toast.savedPruned': '已保存（{version}，裁剪 {pruned} 条）',
     'toast.renamedChannel': '已重命名为 {slug}（{version}）',
+    'toast.renameFailedAfterSave': '配置已保存，但重命名失败：{error}',
     'toast.statusActive': '已发布',
     'toast.statusPaused': '已转为未发布',
     'toast.statusArchived': '已归档',
@@ -511,6 +514,7 @@ const MESSAGES = {
     'create.errUrl': 'Valid http(s) URL required',
     'create.errTtl': 'Integer between 1 and 10080',
     'create.errInstructions': 'Exceeds {max} chars limit',
+    'create.errTags': 'At most {maxTags} tags, 1–{maxLen} chars each',
 
     // Channel Detail
     'detail.back': 'Back to Channels',
@@ -631,6 +635,7 @@ const MESSAGES = {
     'toast.savedVersion': 'Saved ({version})',
     'toast.savedPruned': 'Saved ({version}, pruned {pruned})',
     'toast.renamedChannel': 'Renamed to {slug} ({version})',
+    'toast.renameFailedAfterSave': 'Config saved, but rename failed: {error}',
     'toast.statusActive': 'Published',
     'toast.statusPaused': 'Paused',
     'toast.statusArchived': 'Archived',

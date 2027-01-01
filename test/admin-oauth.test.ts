@@ -24,6 +24,7 @@ beforeEach(async () => {
   resetSchemaCache(env.DB);
   await ensureSchema(env.DB);
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM oauth_used_refresh_tokens'),
     env.DB.prepare('DELETE FROM oauth_codes'),
     env.DB.prepare('DELETE FROM oauth_tokens'),
     env.DB.prepare('DELETE FROM oauth_clients'),
@@ -346,7 +347,7 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
     expect(rotated.access_token).not.toBe(tokens.access_token);
     expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
 
-    // Old refresh token rejected
+    // 8b. Replaying a rotated refresh token returns 400 AND revokes the entire grant family
     const oldRefresh = await SELF.fetch(`${BASE}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -358,22 +359,8 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
     });
     expect(oldRefresh.status).toBe(400);
 
-    // 9. List & revoke grant in Admin API
-    const secRes = await SELF.fetch(`${BASE}/api/admin/security`, {
-      headers: { Cookie: cookie },
-    });
-    const { grants } = (await secRes.json()) as { grants: Array<{ id: string; client_name: string }> };
-    expect(grants).toHaveLength(1);
-    expect(grants[0]!.client_name).toBe('Google Gemini');
-
-    const delRes = await SELF.fetch(`${BASE}/api/admin/oauth/grants/${grants[0]!.id}`, {
-      method: 'DELETE',
-      headers: { Cookie: cookie },
-    });
-    expect(delRes.status).toBe(200);
-
-    // Revoked access token rejected on /mcp
-    const revokedMcp = await SELF.fetch(`${BASE}/mcp`, {
+    // Grant was revoked by reuse detection, so rotated access token is immediately rejected
+    const revokedByReplay = await SELF.fetch(`${BASE}/mcp`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${rotated.access_token}`,
@@ -381,7 +368,14 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
     });
-    expect(revokedMcp.status).toBe(401);
+    expect(revokedByReplay.status).toBe(401);
+
+    // 9. Admin API reflects the grant list is now empty
+    const secRes = await SELF.fetch(`${BASE}/api/admin/security`, {
+      headers: { Cookie: cookie },
+    });
+    const { grants } = (await secRes.json()) as { grants: Array<{ id: string; client_name: string }> };
+    expect(grants).toHaveLength(0);
   });
 
   it('enforces single-use auth codes and CAS refresh token rotation under concurrency', async () => {

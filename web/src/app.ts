@@ -1615,23 +1615,38 @@ export class RssMcpApp extends LitElement {
     const { slug, payload, newSlug, configChanged } = e.detail;
     try {
       if (newSlug && newSlug !== slug) {
-        let updatedVersion: string;
+        let configSaved = false;
         if (configChanged) {
-          await api.updateChannel(slug, payload);
+          const { channel: updated } = await api.updateChannel(slug, payload);
+          this.channels = this.channels.map((c) => (c.slug === slug ? updated : c));
+          configSaved = true;
         }
-        const renamed = await api.renameChannel(slug, newSlug);
-        updatedVersion = renamed.version;
-        const { [slug]: _oldRevs, ...restRevs } = this.revisionsBySlug;
-        const { [slug]: _oldItems, ...restItems } = this.itemsBySlug;
-        this.revisionsBySlug = restRevs;
-        this.itemsBySlug = restItems;
-        this.channels = this.channels.map((c) => (c.slug === slug ? renamed.channel : c));
-        this.selectedSlug = renamed.new_slug;
-        this.syncHash();
-        await this.loadChannelDetail(renamed.new_slug);
-        this.showSnackbar(
-          t('toast.renamedChannel', { slug: renamed.new_slug, version: updatedVersion }),
-        );
+        try {
+          const renamed = await api.renameChannel(slug, newSlug);
+          const { [slug]: _oldRevs, ...restRevs } = this.revisionsBySlug;
+          const { [slug]: _oldItems, ...restItems } = this.itemsBySlug;
+          this.revisionsBySlug = restRevs;
+          this.itemsBySlug = restItems;
+          this.channels = this.channels.map((c) => (c.slug === slug ? renamed.channel : c));
+          this.selectedSlug = renamed.new_slug;
+          this.syncHash();
+          await this.loadChannelDetail(renamed.new_slug);
+          this.showSnackbar(
+            t('toast.renamedChannel', { slug: renamed.new_slug, version: renamed.version }),
+          );
+        } catch (renameErr) {
+          if (configSaved) {
+            await this.loadChannelDetail(slug, { silent: true });
+            if (renameErr instanceof ApiError && renameErr.status === 401) {
+              this.resetSessionState();
+              return;
+            }
+            const msg = renameErr instanceof Error ? renameErr.message : 'Rename failed';
+            this.showSnackbar(t('toast.renameFailedAfterSave', { error: msg }), true);
+            return;
+          }
+          throw renameErr;
+        }
         return;
       }
 

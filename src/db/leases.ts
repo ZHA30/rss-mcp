@@ -41,6 +41,7 @@ export async function acquireLease(
   slug: string,
   holder: string,
   ttlSeconds = DEFAULT_LEASE_TTL_SECONDS,
+  retriesLeft = 1,
 ): Promise<AcquireLeaseResult> {
   const trimmedHolder = holder.trim();
   if (trimmedHolder.length < 1 || trimmedHolder.length > 128) {
@@ -110,8 +111,14 @@ export async function acquireLease(
     .first<Pick<LeaseRow, 'holder' | 'acquired_at' | 'expires_at'>>();
 
   if (!existing) {
-    // Race: previous lease was just deleted between upsert and read; retry once.
-    return acquireLease(db, slug, trimmedHolder, ttlSeconds);
+    if (retriesLeft > 0) {
+      return acquireLease(db, slug, trimmedHolder, ttlSeconds, retriesLeft - 1);
+    }
+    throw new DbError(
+      'CONFLICT',
+      `Lease state for channel "${channel.slug}" changed concurrently. Please retry.`,
+      { channel: channel.slug },
+    );
   }
 
   return {

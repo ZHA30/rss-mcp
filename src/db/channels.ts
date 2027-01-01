@@ -12,15 +12,27 @@ import {
   rowToChannel,
   rowToItemSnapshot,
 } from './types.js';
-import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
+import { chunk, executeOptimisticBatch, serializeRevisionDiff, withOptimisticRetry } from './optimistic.js';
 import { computeNextVersion } from './version-tag.js';
+import {
+  LANGUAGE_REGEX,
+  MAX_CHANNEL_INSTRUCTIONS_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_MAX_ITEMS,
+  MAX_TAG_LENGTH,
+  MAX_TAGS,
+  MAX_TITLE_LENGTH,
+  MAX_TTL,
+  MIN_MAX_ITEMS,
+  MIN_TTL,
+  SLUG_REGEX,
+  validateTagsList,
+} from '../shared/channel-validation.js';
 
-export { DbError, type DbErrorCode, withOptimisticRetry };
+export { DbError, type DbErrorCode, MAX_CHANNEL_INSTRUCTIONS_LENGTH, SLUG_REGEX, withOptimisticRetry };
 
-export const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
 export const MAX_REVISIONS = 30;
 export const ARCHIVE_RETENTION_DAYS = 7;
-export const MAX_CHANNEL_INSTRUCTIONS_LENGTH = 4000;
 
 export function computePurgeAfter(
   archivedAt: string | null,
@@ -261,20 +273,17 @@ export async function requireChannel(db: D1Database, slug: string): Promise<Chan
   return channel;
 }
 
-const MAX_TAG_LENGTH = 64;
-const LANGUAGE_REGEX = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/;
-
 const REQUIRED_CREATE_FIELD_SPECS: Record<string, string> = {
-  title: 'title (non-empty string, 1-200 chars)',
-  description: 'description (non-empty string, 1-1000 chars)',
-  max_items: 'max_items (integer, 1-500)',
+  title: `title (non-empty string, 1-${MAX_TITLE_LENGTH} chars)`,
+  description: `description (non-empty string, 1-${MAX_DESCRIPTION_LENGTH} chars)`,
+  max_items: `max_items (integer, ${MIN_MAX_ITEMS}-${MAX_MAX_ITEMS})`,
   language: 'language (non-empty BCP-47 tag, e.g. "zh-CN", "en-US")',
   tags: 'tags (array of strings, e.g. ["ai", "daily"] or [])',
 };
 
 function validateMaxItems(maxItems: number): void {
-  if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 500) {
-    throw new DbError('INVALID_INPUT', 'max_items must be an integer between 1 and 500.', {
+  if (!Number.isInteger(maxItems) || maxItems < MIN_MAX_ITEMS || maxItems > MAX_MAX_ITEMS) {
+    throw new DbError('INVALID_INPUT', `max_items must be an integer between ${MIN_MAX_ITEMS} and ${MAX_MAX_ITEMS}.`, {
       max_items: maxItems,
     });
   }
@@ -303,8 +312,8 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
     validateMaxItems(input.max_items);
   }
   if (input.ttl !== undefined && input.ttl !== null) {
-    if (!Number.isInteger(input.ttl) || input.ttl < 1 || input.ttl > 10080) {
-      throw new DbError('INVALID_INPUT', 'ttl must be an integer between 1 and 10080 minutes.', {
+    if (!Number.isInteger(input.ttl) || input.ttl < MIN_TTL || input.ttl > MAX_TTL) {
+      throw new DbError('INVALID_INPUT', `ttl must be an integer between ${MIN_TTL} and ${MAX_TTL} minutes.`, {
         channel: input.slug,
         ttl: input.ttl,
       });
@@ -316,13 +325,13 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
   if (input.image_url !== undefined && input.image_url !== null) {
     validateHttpUrl(input.image_url, 'image_url', input.slug);
   }
-  if (typeof input.title === 'string' && input.title.trim().length > 200) {
-    throw new DbError('INVALID_INPUT', 'title must be between 1 and 200 characters.', {
+  if (typeof input.title === 'string' && input.title.trim().length > MAX_TITLE_LENGTH) {
+    throw new DbError('INVALID_INPUT', `title must be between 1 and ${MAX_TITLE_LENGTH} characters.`, {
       channel: input.slug,
     });
   }
-  if (typeof input.description === 'string' && input.description.trim().length > 1000) {
-    throw new DbError('INVALID_INPUT', 'description must be between 1 and 1000 characters.', {
+  if (typeof input.description === 'string' && input.description.trim().length > MAX_DESCRIPTION_LENGTH) {
+    throw new DbError('INVALID_INPUT', `description must be between 1 and ${MAX_DESCRIPTION_LENGTH} characters.`, {
       channel: input.slug,
     });
   }
@@ -348,15 +357,19 @@ function validateChannelFieldRanges(input: UpsertChannelInput): void {
     });
   }
   if (input.tags !== undefined) {
-    for (const tag of input.tags) {
-      const trimmed = tag.trim();
-      if (trimmed.length === 0 || trimmed.length > MAX_TAG_LENGTH) {
-        throw new DbError(
-          'INVALID_INPUT',
-          `Each tag must be a non-empty string of at most ${MAX_TAG_LENGTH} characters.`,
-          { channel: input.slug },
-        );
-      }
+    const tagsStatus = validateTagsList(input.tags);
+    if (tagsStatus === 'too_many') {
+      throw new DbError('INVALID_INPUT', `tags may contain at most ${MAX_TAGS} items.`, {
+        channel: input.slug,
+        count: input.tags.length,
+      });
+    }
+    if (tagsStatus === 'invalid_item') {
+      throw new DbError(
+        'INVALID_INPUT',
+        `Each tag must be a non-empty string of at most ${MAX_TAG_LENGTH} characters.`,
+        { channel: input.slug },
+      );
     }
   }
   if (typeof input.language === 'string') {
@@ -625,8 +638,12 @@ export async function upsertChannel(
         });
         pruneStmts.push(
           db
-            .prepare('DELETE FROM items WHERE channel_slug = ? AND guid = ?')
-            .bind(existing.slug, snapshot.guid),
+            .prepare(
+              `DELETE FROM items
+               WHERE channel_slug = ? AND guid = ?
+                 AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+            )
+            .bind(existing.slug, snapshot.guid, existing.slug, existing.version),
         );
       }
     }
@@ -642,14 +659,32 @@ export async function upsertChannel(
       channel: { before, after },
       ...(prunedItemDiffs.length > 0 ? { items: prunedItemDiffs } : {}),
     };
+    const diffJson = serializeRevisionDiff(diff, existing.slug, 'Channel update');
     const summary =
       prunedItemDiffs.length > 0
         ? `Updated channel fields: ${changedFields.join(', ')} (${prunedItemDiffs.length} items pruned)`
         : `Updated channel fields: ${changedFields.join(', ')}`;
 
+    const channelUpdateIndex = pruneStmts.length + 1;
     await executeOptimisticBatch(
       db,
       [
+        ...pruneStmts,
+        db
+          .prepare(
+            `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+             SELECT ?, ?, 'update_channel', ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+          )
+          .bind(
+            existing.slug,
+            newVersion,
+            summary,
+            diffJson,
+            now,
+            existing.slug,
+            existing.version,
+          ),
         db
           .prepare(
             `UPDATE channels
@@ -672,24 +707,11 @@ export async function upsertChannel(
             existing.slug,
             existing.version,
           ),
-        ...pruneStmts,
-        db
-          .prepare(
-            `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            existing.slug,
-            newVersion,
-            'update_channel',
-            summary,
-            JSON.stringify(diff),
-            now,
-          ),
         buildPruneRevisionsStmt(db, existing.slug),
       ],
       existing.slug,
       existing.version,
+      channelUpdateIndex,
     );
 
     const updatedChannel: Channel = {
@@ -768,6 +790,21 @@ export async function setChannelStatus(
       [
         db
           .prepare(
+            `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+             SELECT ?, ?, 'set_status', ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+          )
+          .bind(
+            existing.slug,
+            newVersion,
+            `Changed status from ${existing.status} to ${status}`,
+            JSON.stringify(diff),
+            now,
+            existing.slug,
+            existing.version,
+          ),
+        db
+          .prepare(
             `UPDATE channels
              SET status = ?, previous_status = ?, archived_at = ?, version = ?, updated_at = ?
              WHERE slug = ? AND version = ?`,
@@ -781,23 +818,11 @@ export async function setChannelStatus(
             existing.slug,
             existing.version,
           ),
-        db
-          .prepare(
-            `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            existing.slug,
-            newVersion,
-            'set_status',
-            `Changed status from ${existing.status} to ${status}`,
-            JSON.stringify(diff),
-            now,
-          ),
         buildPruneRevisionsStmt(db, existing.slug),
       ],
       existing.slug,
       existing.version,
+      1,
     );
 
     const updatedChannel: Channel = {

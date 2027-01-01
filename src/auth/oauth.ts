@@ -14,7 +14,9 @@ const encoder = new TextEncoder();
 const ALLOWED_SCOPES = ['mcp'] as const;
 const MAX_STATE_LENGTH = 512;
 const LAST_USED_THROTTLE_MS = 5 * 60 * 1000;
-const ORPHAN_CLIENT_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+const ORPHAN_CLIENT_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const MAX_REDIRECT_URI_LENGTH = 2048;
+const MAX_OAUTH_CLIENTS = 500;
 const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const CODE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
 
@@ -51,6 +53,7 @@ export interface OAuthGrantView {
 }
 
 function isAllowedRedirectUri(raw: string): boolean {
+  if (raw.length > MAX_REDIRECT_URI_LENGTH) return false;
   try {
     const u = new URL(raw);
     if (u.hash) return false;
@@ -170,6 +173,7 @@ export async function purgeExpiredOAuthRecords(db: D1Database): Promise<void> {
   const orphanCutoff = new Date(Date.now() - ORPHAN_CLIENT_MAX_AGE_MS).toISOString();
   await db.batch([
     db.prepare('DELETE FROM oauth_codes WHERE expires_at <= ?').bind(now),
+    db.prepare('DELETE FROM oauth_used_refresh_tokens WHERE expires_at <= ?').bind(now),
     db.prepare('DELETE FROM oauth_tokens WHERE refresh_expires_at <= ?').bind(now),
     db
       .prepare(
@@ -232,6 +236,19 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json(
         { error: 'invalid_redirect_uri', error_description: 'All redirect_uris must be valid HTTPS or localhost HTTP URLs without fragments' },
         400,
+      );
+    }
+
+    const countRow = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM oauth_clients').first<{
+      cnt: number;
+    }>();
+    if (Number(countRow?.cnt ?? 0) >= MAX_OAUTH_CLIENTS) {
+      return c.json(
+        {
+          error: 'temporarily_unavailable',
+          error_description: 'Maximum number of registered OAuth clients reached',
+        },
+        429,
       );
     }
 
@@ -566,8 +583,22 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
         .bind(refreshHash)
         .first<{ id: string; client_id: string; scope: string; refresh_expires_at: string }>();
 
+      if (!tokenRow) {
+        // Detect replay of an already-rotated refresh token and revoke the entire grant family.
+        const reusedRow = await c.env.DB.prepare(
+          'SELECT grant_id FROM oauth_used_refresh_tokens WHERE token_hash = ? LIMIT 1',
+        )
+          .bind(refreshHash)
+          .first<{ grant_id: string }>();
+        if (reusedRow) {
+          await c.env.DB.prepare('DELETE FROM oauth_tokens WHERE id = ?')
+            .bind(reusedRow.grant_id)
+            .run();
+        }
+        return c.json({ error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' }, 400);
+      }
+
       if (
-        !tokenRow ||
         tokenRow.refresh_expires_at <= nowIso ||
         (clientId && tokenRow.client_id !== clientId)
       ) {
@@ -583,14 +614,14 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
       const accessExpiresAt = new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
       const refreshExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_SECONDS * 1000).toISOString();
 
-      // Compare-and-swap on the old refresh hash so a reused token can rotate only once.
-      const res = await c.env.DB.prepare(
-        `UPDATE oauth_tokens
-         SET access_token_hash = ?, refresh_token_hash = ?,
-             access_expires_at = ?, refresh_expires_at = ?, last_used_at = ?
-         WHERE id = ? AND refresh_token_hash = ?`,
-      )
-        .bind(
+      // Compare-and-swap on the old refresh hash and record it for reuse detection.
+      const batchResults = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE oauth_tokens
+           SET access_token_hash = ?, refresh_token_hash = ?,
+               access_expires_at = ?, refresh_expires_at = ?, last_used_at = ?
+           WHERE id = ? AND refresh_token_hash = ?`,
+        ).bind(
           nextAccessHash,
           nextRefreshHash,
           accessExpiresAt,
@@ -598,9 +629,15 @@ export function registerOAuthRoutes(app: Hono<{ Bindings: Env }>): void {
           nowIso,
           tokenRow.id,
           refreshHash,
-        )
-        .run();
-      if ((res.meta.changes ?? 0) !== 1) {
+        ),
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO oauth_used_refresh_tokens (token_hash, grant_id, expires_at)
+           SELECT ?, id, refresh_expires_at
+           FROM oauth_tokens
+           WHERE id = ? AND refresh_token_hash = ?`,
+        ).bind(refreshHash, tokenRow.id, nextRefreshHash),
+      ]);
+      if ((batchResults[0]?.meta.changes ?? 0) !== 1) {
         return c.json({ error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' }, 400);
       }
 

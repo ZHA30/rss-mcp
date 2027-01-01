@@ -5,7 +5,7 @@ import {
   MAX_REVISIONS,
   requireChannel,
 } from './channels.js';
-import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
+import { chunk, executeOptimisticBatch, serializeRevisionDiff, withOptimisticRetry } from './optimistic.js';
 import {
   type Channel,
   type ChannelMetaSnapshot,
@@ -33,11 +33,18 @@ export interface RollbackResult {
   channel_fields_reverted: string[];
 }
 
-function rowToRevisionRecord(row: RevisionRow): RevisionRecord {
+function rowToRevisionRecord(row: RevisionRow, strict = false): RevisionRecord {
   let diff: RevisionDiff = {};
   try {
     diff = JSON.parse(row.diff_json) as RevisionDiff;
   } catch {
+    if (strict) {
+      throw new DbError(
+        'INVALID_ROLLBACK',
+        `Revision "${row.version}" for channel "${row.channel_slug}" has corrupted diff data and cannot be rolled back.`,
+        { channel: row.channel_slug, revision: row.version },
+      );
+    }
     diff = {};
   }
   return {
@@ -86,7 +93,54 @@ export async function listRevisions(
     .bind(slug, limit)
     .all<RevisionRow>();
 
-  return results.map(rowToRevisionRecord);
+  return results.map((row) => rowToRevisionRecord(row));
+}
+
+export async function getRevision(
+  db: D1Database,
+  slug: string,
+  version: string,
+): Promise<RevisionRecord> {
+  const channel = await requireChannel(db, slug);
+  const trimmedVersion = version.trim();
+  if (!trimmedVersion) {
+    throw new DbError('INVALID_INPUT', 'version must be a non-empty string.', {
+      channel: channel.slug,
+    });
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT * FROM revisions
+       WHERE channel_slug = ? AND version = ?
+       LIMIT 1`,
+    )
+    .bind(channel.slug, trimmedVersion)
+    .first<RevisionRow>();
+
+  if (!row) {
+    const { results: recentRows } = await db
+      .prepare(
+        `SELECT version FROM revisions
+         WHERE channel_slug = ?
+         ORDER BY id DESC
+         LIMIT 10`,
+      )
+      .bind(channel.slug)
+      .all<{ version: string }>();
+
+    throw new DbError(
+      'REVISION_NOT_FOUND',
+      `Revision "${trimmedVersion}" not found for channel "${channel.slug}".`,
+      {
+        channel: channel.slug,
+        version: trimmedVersion,
+        available_revisions: recentRows.map((r) => r.version),
+      },
+    );
+  }
+
+  return rowToRevisionRecord(row, true);
 }
 
 export async function rollbackChannel(
@@ -186,7 +240,23 @@ export async function rollbackChannel(
     }
 
     const target = targetRow.version;
-    const revisions = revRows.map(rowToRevisionRecord);
+    const revisions = revRows.map((row) => rowToRevisionRecord(row, true));
+
+    // Reject rolling back across a slug rename revision to avoid silently leaving the slug unchanged.
+    const crossedRename = revisions.find((rev) => rev.diff.renamed_from && rev.diff.renamed_to);
+    if (crossedRename) {
+      throw new DbError(
+        'INVALID_ROLLBACK',
+        `Cannot roll back channel "${slug}" to version "${target}" across rename revision "${crossedRename.version}" (${crossedRename.diff.renamed_from} -> ${crossedRename.diff.renamed_to}). Rename the slug back first or roll back to "${crossedRename.version}" or newer.`,
+        {
+          channel: slug,
+          target_version: target,
+          rename_version: crossedRename.version,
+          renamed_from: crossedRename.diff.renamed_from,
+          renamed_to: crossedRename.diff.renamed_to,
+        },
+      );
+    }
 
     // 1. Compute target channel metadata by replaying inverse channel diffs
     const currentMeta: ChannelMetaSnapshot = {
@@ -496,9 +566,17 @@ export async function rollbackChannel(
     }
 
     const summary = `Rolled back channel from ${channel.version} to ${target}`;
+    const rollbackDiffJson = serializeRevisionDiff(rollbackDiff, slug, 'Rollback');
 
-    const channelUpdateIndex = stmts.length;
+    const channelUpdateIndex = stmts.length + 1;
     stmts.push(
+      db
+        .prepare(
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           SELECT ?, ?, 'rollback', ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(slug, newVersion, summary, rollbackDiffJson, now, slug, channel.version),
       db
         .prepare(
           `UPDATE channels
@@ -525,12 +603,6 @@ export async function rollbackChannel(
           slug,
           channel.version,
         ),
-      db
-        .prepare(
-          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(slug, newVersion, 'rollback', summary, JSON.stringify(rollbackDiff), now),
       buildPruneRevisionsStmt(db, slug, MAX_REVISIONS),
     );
 

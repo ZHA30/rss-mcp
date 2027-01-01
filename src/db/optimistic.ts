@@ -2,6 +2,25 @@ import { DbError } from './types.js';
 
 const RETRY_BASE_DELAY_MS = 10;
 const RETRY_MAX_DELAY_MS = 40;
+export const MAX_REVISION_DIFF_BYTES = 1_500_000;
+const utf8Encoder = new TextEncoder();
+
+export function serializeRevisionDiff(
+  diff: unknown,
+  slug: string,
+  operation: string,
+): string {
+  const diffJson = JSON.stringify(diff);
+  const diffBytes = utf8Encoder.encode(diffJson).byteLength;
+  if (diffBytes > MAX_REVISION_DIFF_BYTES) {
+    throw new DbError(
+      'INVALID_INPUT',
+      `${operation} revision diff is too large (${Math.round(diffBytes / 1024)} KB, limit ${Math.round(MAX_REVISION_DIFF_BYTES / 1024)} KB). Split this operation into smaller batches.`,
+      { channel: slug, diff_bytes: diffBytes, max_diff_bytes: MAX_REVISION_DIFF_BYTES },
+    );
+  }
+  return diffJson;
+}
 
 export function isOptimisticLockError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;

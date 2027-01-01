@@ -27,7 +27,7 @@ import {
   type PreparedItem,
 } from '../db/items';
 import { acquireLease, releaseLease } from '../db/leases';
-import { listRevisions, rollbackChannel } from '../db/revisions';
+import { getRevision, listRevisions, rollbackChannel } from '../db/revisions';
 import {
   getGlobalInstructions,
   MAX_GLOBAL_INSTRUCTIONS_LENGTH,
@@ -42,6 +42,7 @@ import {
   deleteItemsShape,
   getChannelShape,
   getGlobalInstructionsShape,
+  getRevisionShape,
   getStartedShape,
   listChannelsShape,
   listItemsShape,
@@ -257,7 +258,7 @@ function safeResource<A extends unknown[], R>(
 }
 
 /**
- * Instantiate a fresh stateless McpServer per request with all 15 RSS tools
+ * Instantiate a fresh stateless McpServer per request with all 16 RSS tools
  * and read-only resources (`rss://channels`, `rss://instructions`, and
  * `rss://channels/{slug}/instructions`) registered.
  * Feed URLs are canonical and intentionally omit the feed token (subscribers append `?token=`).
@@ -319,7 +320,7 @@ export function createMcpServer(
     'get_channel',
     {
       description:
-        'Get full channel configuration (including channel instructions, instructions_hash, and length/remaining quota), canonical feed URLs (without token), global_instructions, recent 5 item titles, and recent revisions (compact summaries by default; pass include_revision_diffs: true for full diffs). Pass known_global_version and/or known_instructions_hash to skip repeating unchanged instructions.',
+        'Get full channel configuration (including channel instructions, instructions_hash, and length/remaining quota), canonical feed URLs (without token), global_instructions, recent 5 item titles, and recent revisions (compact summaries by default; prefer get_revision for a single full diff or pass include_revision_diffs: true). Pass known_global_version and/or known_instructions_hash to skip repeating unchanged instructions.',
       inputSchema: getChannelShape,
       annotations: {
         readOnlyHint: true,
@@ -908,6 +909,33 @@ export function createMcpServer(
           limit,
           offset,
           items: formattedItems,
+        });
+      } catch (err) {
+        return handleToolError(err);
+      }
+    },
+  );
+
+  // 16) get_revision
+  server.registerTool(
+    'get_revision',
+    {
+      description:
+        'Get the full diff record for a single channel revision by version tag (lighter alternative to get_channel with include_revision_diffs: true).',
+      inputSchema: getRevisionShape,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const revision = await getRevision(env.DB, args.channel, args.version);
+        return mcpOk({
+          channel: args.channel,
+          revision,
         });
       } catch (err) {
         return handleToolError(err);

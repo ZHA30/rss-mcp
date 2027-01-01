@@ -4,9 +4,14 @@ import type { MdDialog } from '@material/web/dialog/dialog.js';
 import type { CreateChannelPayload } from '../types';
 import { MAX_CHANNEL_INSTRUCTIONS } from '../format';
 import { LocaleController, t } from '../i18n';
-import { isSafeHttpUrl } from '../validation';
-
-const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
+import {
+  isSafeHttpUrl,
+  MAX_TAG_LENGTH,
+  MAX_TAGS,
+  parseTagsInput,
+  SLUG_REGEX,
+  validateTagsList,
+} from '../validation';
 
 @customElement('rss-channel-create-dialog')
 export class RssChannelCreateDialog extends LitElement {
@@ -272,6 +277,11 @@ export class RssChannelCreateDialog extends LitElement {
       this.showAdvanced = true;
     }
 
+    const tags = parseTagsInput(this.tagsText);
+    if (validateTagsList(tags) !== 'ok') {
+      errs.tags = t('create.errTags', { maxTags: MAX_TAGS, maxLen: MAX_TAG_LENGTH });
+    }
+
     this.errors = errs;
     if (Object.keys(errs).length > 0) {
       await this.updateComplete;
@@ -281,11 +291,6 @@ export class RssChannelCreateDialog extends LitElement {
       firstInvalid?.focus();
       return;
     }
-
-    const tags = this.tagsText
-      .split(/[,，\s]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
 
     const payload: CreateChannelPayload = {
       slug,
@@ -386,6 +391,8 @@ export class RssChannelCreateDialog extends LitElement {
               label=${t('create.tags')}
               placeholder="ai, daily, engineering"
               .value=${this.tagsText}
+              ?error=${Boolean(this.errors.tags)}
+              .errorText=${this.errors.tags ?? ''}
               @input=${(e: Event) => (this.tagsText = (e.target as HTMLInputElement).value)}
             ></md-outlined-text-field>
           </div>

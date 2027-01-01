@@ -44,6 +44,40 @@ async function authorizeFeedRequest(
 
 export const app = new Hono<{ Bindings: Env }>();
 
+// Global structured error handler so unhandled failures never leak stack traces.
+app.onError((err, c) => {
+  console.error(
+    JSON.stringify({
+      event: 'unhandled_error',
+      method: c.req.method,
+      path: c.req.path,
+      message: err instanceof Error ? err.message : String(err),
+    }),
+  );
+  return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
+});
+
+// Baseline clickjacking, transport & MIME-sniffing protection for Web Console, Admin API, and OAuth pages.
+app.use('*', async (c, next) => {
+  await next();
+  if (c.req.url.startsWith('https://') && !c.res.headers.has('Strict-Transport-Security')) {
+    c.res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  const path = c.req.path;
+  if (path.startsWith('/feed/') || path === '/opml.xml' || path === '/mcp') {
+    return;
+  }
+  if (!c.res.headers.has('X-Frame-Options')) {
+    c.res.headers.set('X-Frame-Options', 'DENY');
+  }
+  if (!c.res.headers.has('Content-Security-Policy')) {
+    c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+  }
+  if (!c.res.headers.has('X-Content-Type-Options')) {
+    c.res.headers.set('X-Content-Type-Options', 'nosniff');
+  }
+});
+
 // Health check
 app.get('/health', (c) => c.json({ ok: true }));
 
@@ -90,7 +124,17 @@ app.all('/mcp', bearerAuthMiddleware, async (c) => {
   });
 
   await server.connect(transport);
-  return transport.handleRequest(c);
+  try {
+    return await transport.handleRequest(c);
+  } finally {
+    const closePromise = server.close().catch(() => {});
+    try {
+      c.executionCtx.waitUntil(closePromise);
+    } catch {
+      // Hono throws if executionCtx is absent (e.g. in unit tests)
+      await closePromise;
+    }
+  }
 });
 
 // Authenticated OPML 2.0 export (GET + HEAD)
@@ -204,13 +248,23 @@ export default {
     _ctx: ExecutionContext,
   ): Promise<void> {
     await ensureSchema(env.DB);
-    const [purged] = await Promise.all([
+    const [purgeResult, oauthResult, leaseResult] = await Promise.allSettled([
       purgeExpiredArchivedChannels(env.DB),
       purgeExpiredOAuthRecords(env.DB),
       cleanupExpiredLeases(env.DB),
     ]);
-    if (purged.length > 0) {
-      console.log(`Purged ${purged.length} expired archived channel(s): ${purged.join(', ')}`);
+    if (purgeResult.status === 'fulfilled' && purgeResult.value.length > 0) {
+      console.log(
+        `Purged ${purgeResult.value.length} expired archived channel(s): ${purgeResult.value.join(', ')}`,
+      );
+    } else if (purgeResult.status === 'rejected') {
+      console.error('[rss-mcp] Scheduled archived channel purge failed:', purgeResult.reason);
+    }
+    if (oauthResult.status === 'rejected') {
+      console.error('[rss-mcp] Scheduled OAuth cleanup failed:', oauthResult.reason);
+    }
+    if (leaseResult.status === 'rejected') {
+      console.error('[rss-mcp] Scheduled lease cleanup failed:', leaseResult.reason);
     }
   },
 };

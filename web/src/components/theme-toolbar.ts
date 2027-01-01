@@ -15,11 +15,40 @@ export class RssThemeToolbar extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('click', this.handleDocumentClick);
+    window.addEventListener('keydown', this.handleKeydown);
   }
 
   disconnectedCallback() {
     window.removeEventListener('click', this.handleDocumentClick);
+    window.removeEventListener('keydown', this.handleKeydown);
     super.disconnectedCallback();
+  }
+
+  private handleKeydown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.pickerOpen) {
+      e.preventDefault();
+      this.closePicker(true);
+    }
+  };
+
+  private closePicker(restoreFocus = false) {
+    this.pickerOpen = false;
+    if (restoreFocus) {
+      const trigger = this.renderRoot.querySelector<HTMLElement>('.theme-picker-wrap > md-icon-button');
+      trigger?.focus();
+    }
+  }
+
+  private async togglePicker() {
+    const opening = !this.pickerOpen;
+    this.pickerOpen = opening;
+    if (opening) {
+      await this.updateComplete;
+      const target =
+        this.renderRoot.querySelector<HTMLElement>('.swatch-btn.active') ??
+        this.renderRoot.querySelector<HTMLElement>('.swatch-btn');
+      target?.focus();
+    }
   }
 
   private handleDocumentClick = (e: MouseEvent) => {
@@ -187,7 +216,7 @@ export class RssThemeToolbar extends LitElement {
             title=${t('theme.palette')}
             @click=${(e: Event) => {
               e.stopPropagation();
-              this.pickerOpen = !this.pickerOpen;
+              void this.togglePicker();
             }}
           >
             <md-icon aria-hidden="true">palette</md-icon>

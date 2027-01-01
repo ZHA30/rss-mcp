@@ -26,6 +26,7 @@ import {
   listItemsWithMeta,
   type PreparedItem,
   publishItems,
+  searchItems,
 } from '../src/db/items.js';
 import { listRevisions, rollbackChannel } from '../src/db/revisions.js';
 import {
@@ -2014,6 +2015,108 @@ describe('D1 data layer (channels, items, revisions & rollback)', () => {
       );
       const last = channels.find((ch) => ch.slug === 'bulk-094');
       expect(last?.recent_titles).toEqual(['Title 94']);
+    });
+
+    it('searchItems paginates cleanly in SQL via json_each when >80 channels match a tag', async () => {
+      const total = 85;
+      const now = new Date().toISOString();
+      const chStmts: D1PreparedStatement[] = [];
+      const itemStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < total; i++) {
+        const slug = `tagch-${String(i).padStart(3, '0')}`;
+        const pubAt = new Date(Date.parse('2026-12-01T00:00:00.000Z') + i * 1000).toISOString();
+        chStmts.push(
+          env.DB.prepare(
+            `INSERT INTO channels (
+              slug, title, description, tags_json, language, max_items,
+              status, version, created_at, updated_at
+            ) VALUES (?, ?, ?, '["many"]', 'en-US', 10, 'active', '2026.12.01.1', ?, ?)`,
+          ).bind(slug, `Many ${i}`, `Desc ${i}`, now, now),
+        );
+        itemStmts.push(
+          env.DB.prepare(
+            `INSERT INTO items (
+              channel_slug, guid, guid_is_permalink, title, content_format,
+              content_md, content_html, categories_json, published_at, created_at, updated_at
+            ) VALUES (?, ?, 0, ?, 'md', 'needle body', '<p>needle body</p>', '[]', ?, ?, ?)`,
+          ).bind(slug, `m-${i}`, `Needle ${i}`, pubAt, now, now),
+        );
+      }
+      await env.DB.batch(chStmts);
+      await env.DB.batch(itemStmts);
+
+      const page = await searchItems(env.DB, {
+        query: 'needle',
+        tag: 'many',
+        limit: 5,
+        offset: 10,
+      });
+      expect(page.total_count).toBe(total);
+      expect(page.has_more).toBe(true);
+      expect(page.items).toHaveLength(5);
+      expect(page.items[0]?.guid).toBe('m-74');
+    });
+
+    it('guards prune DELETE statements against optimistic version conflicts when shrinking max_items', async () => {
+      await upsertChannel(env.DB, {
+        slug: 'shrink-race',
+        title: 'Shrink Race',
+        description: 'Tests guarded prune deletes',
+        max_items: 5,
+        language: 'en-US',
+        tags: [],
+      });
+      await publishItems(env.DB, 'shrink-race', [
+        makeItem('i1', 'Item 1', '2026-12-01T00:00:01.000Z'),
+        makeItem('i2', 'Item 2', '2026-12-01T00:00:02.000Z'),
+        makeItem('i3', 'Item 3', '2026-12-01T00:00:03.000Z'),
+        makeItem('i4', 'Item 4', '2026-12-01T00:00:04.000Z'),
+      ]);
+
+      // Intercept db.batch once to simulate a concurrent writer advancing channels.version
+      // right before upsertChannel executes its shrink batch.
+      const originalBatch = env.DB.batch.bind(env.DB);
+      let injected = false;
+      const racingDb = new Proxy(env.DB, {
+        get(target, prop, receiver) {
+          if (prop === 'batch') {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!injected) {
+                injected = true;
+                await originalBatch([
+                  target
+                    .prepare("UPDATE channels SET version = '2099.01.01.99' WHERE slug = 'shrink-race'")
+                ]);
+              }
+              return originalBatch(stmts);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      await upsertChannel(racingDb, {
+        slug: 'shrink-race',
+        max_items: 2,
+      });
+      // First attempt hit CONFLICT (must not have deleted items under stale version),
+      // and retry succeeded cleanly with 2 items left and revision recorded.
+      expect(injected).toBe(true);
+      expect(await countItems(env.DB, 'shrink-race')).toBe(2);
+      const ch = await getChannel(env.DB, 'shrink-race');
+      expect(ch?.max_items).toBe(2);
+
+      // Corrupt the latest revision diff_json and confirm rollback fails loudly instead of silently skipping.
+      const revs = await listRevisions(env.DB, 'shrink-race', 5);
+      await env.DB.prepare('UPDATE revisions SET diff_json = ? WHERE channel_slug = ? AND version = ?')
+        .bind('{not-json', 'shrink-race', revs[0]!.version)
+        .run();
+      await expect(
+        rollbackChannel(env.DB, 'shrink-race', revs[1]!.version),
+      ).rejects.toMatchObject({
+        code: 'INVALID_ROLLBACK',
+      });
     });
   });
 });

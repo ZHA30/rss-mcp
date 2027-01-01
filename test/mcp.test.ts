@@ -141,7 +141,7 @@ describe('HTTP health and MCP auth', () => {
 });
 
 describe('MCP tools, resources, and end-to-end feed serving', () => {
-  it('lists all 13 tools with expected annotations and guardrail description', async () => {
+  it('lists all 16 tools with expected annotations and guardrail description', async () => {
     const { status, body } = await mcpRequest<{
       tools: Array<{
         name: string;
@@ -158,6 +158,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       'delete_items',
       'get_channel',
       'get_global_instructions',
+      'get_revision',
       'get_started',
       'list_channels',
       'list_items',
@@ -243,6 +244,24 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     });
     expect(byName.get('set_global_instructions')?.annotations).toEqual({
       readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get('rename_channel')?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+    expect(byName.get('search_items')?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get('get_revision')?.annotations).toEqual({
+      readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
@@ -2151,12 +2170,33 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(detail.data.recent_revisions[0]?.renamed_to).toBe('new-slug');
     expect(detail.data.recent_revisions.length).toBe(4);
 
-    const rolled = await callTool<{ channel_fields_reverted: string[] }>('rollback_channel', {
+    // Rolling back across a rename revision must fail explicitly rather than silently leaving the slug unchanged
+    const crossedRollback = await callTool<{ code: string; error: string }>('rollback_channel', {
       channel: 'new-slug',
       target_version: pub.data.version,
     });
-    expect(rolled.isError).toBe(false);
-    expect(rolled.data.channel_fields_reverted).toContain('description');
+    expect(crossedRollback.isError).toBe(true);
+    expect(crossedRollback.data.code).toBe('INVALID_ROLLBACK');
+    expect(crossedRollback.data.error).toContain('old-slug');
+
+    // Rolling back a post-rename change to the rename version itself succeeds cleanly
+    await callTool('upsert_channel', {
+      channel: 'new-slug',
+      description: 'Post-rename edit',
+    });
+    const postRenameRollback = await callTool<{ channel_fields_reverted: string[] }>('rollback_channel', {
+      channel: 'new-slug',
+      target_version: detail.data.recent_revisions[0]!.version,
+    });
+    expect(postRenameRollback.isError).toBe(false);
+    expect(postRenameRollback.data.channel_fields_reverted).toContain('description');
+
+    // Compact JSON output check (no pretty-print newlines/indentation)
+    const rawResp = await mcpRequest<{ content: Array<{ text: string }> }>('tools/call', {
+      name: 'get_started',
+      arguments: {},
+    });
+    expect(rawResp.body.result!.content[0]!.text).not.toContain('\n  ');
 
     // Archived channels cannot be renamed
     await callTool('set_channel_status', { channel: 'new-slug', status: 'archived' });
@@ -2261,5 +2301,45 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       since: '2026-12-22T00:00:00.000Z',
     });
     expect(bySince.data.items.map((i) => i.channel_slug)).toEqual(['beta']);
+  });
+
+  it('fetches a single full revision diff via get_revision and reports REVISION_NOT_FOUND with hints', async () => {
+    await callTool('upsert_channel', {
+      channel: 'rev-tool',
+      title: 'Rev Tool',
+      description: 'Tests single revision fetch',
+      max_items: 10,
+      language: 'en-US',
+      tags: ['test'],
+    });
+    const pub = await callTool<{ version: string }>('publish_items', {
+      channel: 'rev-tool',
+      items: [{ guid: 'rv1', title: 'Revision Item', content_md: 'Full markdown body' }],
+    });
+
+    const single = await callTool<{
+      channel: string;
+      revision: {
+        version: string;
+        action: string;
+        diff: { items?: Array<{ guid: string; op: string; after?: { content_md?: string } }> };
+      };
+    }>('get_revision', {
+      channel: 'rev-tool',
+      version: pub.data.version,
+    });
+    expect(single.isError).toBe(false);
+    expect(single.data.channel).toBe('rev-tool');
+    expect(single.data.revision.version).toBe(pub.data.version);
+    expect(single.data.revision.action).toBe('publish_items');
+    expect(single.data.revision.diff.items?.[0]?.after?.content_md).toBe('Full markdown body');
+
+    const missing = await callTool<{ code: string; available_revisions: string[] }>('get_revision', {
+      channel: 'rev-tool',
+      version: '2099.01.01.99',
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.data.code).toBe('REVISION_NOT_FOUND');
+    expect(missing.data.available_revisions).toContain(pub.data.version);
   });
 });

@@ -1,5 +1,5 @@
-import { buildPruneRevisionsStmt, DbError, listChannelsLite, requireChannel } from './channels.js';
-import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
+import { buildPruneRevisionsStmt, DbError, requireChannel } from './channels.js';
+import { chunk, executeOptimisticBatch, serializeRevisionDiff, withOptimisticRetry } from './optimistic.js';
 import {
   type Channel,
   type ChannelStatus,
@@ -20,8 +20,6 @@ import {
 import { computeNextVersion } from './version-tag.js';
 
 const MAX_LIST_LIMIT = 500;
-const MAX_REVISION_DIFF_BYTES = 1_500_000;
-const utf8Encoder = new TextEncoder();
 
 export interface PreparedItem {
   guid: string;
@@ -612,22 +610,21 @@ export async function publishItems(
       timeZone,
     );
     const diff: RevisionDiff = { items: itemDiffs };
-    const diffJson = JSON.stringify(diff);
-    const diffBytes = utf8Encoder.encode(diffJson).byteLength;
-    if (diffBytes > MAX_REVISION_DIFF_BYTES) {
-      throw new DbError(
-        'INVALID_INPUT',
-        `Batch revision diff is too large (${Math.round(diffBytes / 1024)} KB, limit ${Math.round(MAX_REVISION_DIFF_BYTES / 1024)} KB). Split this batch into smaller calls (e.g. 5-15 items for long articles).`,
-        { channel: slug, diff_bytes: diffBytes, max_diff_bytes: MAX_REVISION_DIFF_BYTES },
-      );
-    }
+    const diffJson = serializeRevisionDiff(diff, slug, 'Batch publish');
     const summaryParts = [`${inserted} inserted`, `${updated} updated`];
     if (unchanged > 0) summaryParts.push(`${unchanged} unchanged`);
     if (pruned > 0) summaryParts.push(`${pruned} pruned`);
     const summary = `Published items: ${summaryParts.join(', ')}`;
 
-    const channelUpdateIndex = stmts.length;
+    const channelUpdateIndex = stmts.length + 1;
     stmts.push(
+      db
+        .prepare(
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           SELECT ?, ?, 'publish_items', ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(slug, newVersion, summary, diffJson, now, slug, channel.version),
       db
         .prepare(
           `UPDATE channels
@@ -635,12 +632,6 @@ export async function publishItems(
            WHERE slug = ? AND version = ?`,
         )
         .bind(newVersion, now, now, slug, channel.version),
-      db
-        .prepare(
-          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(slug, newVersion, 'publish_items', summary, diffJson, now),
       buildPruneRevisionsStmt(db, slug),
     );
 
@@ -757,13 +748,21 @@ export async function deleteItems(
       timeZone,
     );
     const diff: RevisionDiff = { items: itemDiffs };
+    const diffJson = serializeRevisionDiff(diff, slug, 'Batch delete');
     const summary =
       deletedSnapshots.length === 1
         ? `Deleted item "${deletedSnapshots[0]!.title}" (${deletedSnapshots[0]!.guid})`
         : `Deleted ${deletedSnapshots.length} items (${uniqueGuids.join(', ')})`;
 
-    const channelUpdateIndex = stmts.length;
+    const channelUpdateIndex = stmts.length + 1;
     stmts.push(
+      db
+        .prepare(
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           SELECT ?, ?, 'delete_item', ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(slug, newVersion, summary, diffJson, now, slug, channel.version),
       db
         .prepare(
           `UPDATE channels
@@ -771,12 +770,6 @@ export async function deleteItems(
            WHERE slug = ? AND version = ?`,
         )
         .bind(newVersion, now, slug, channel.version),
-      db
-        .prepare(
-          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(slug, newVersion, 'delete_item', summary, JSON.stringify(diff), now),
       buildPruneRevisionsStmt(db, slug),
     );
 
@@ -849,44 +842,22 @@ export async function searchItems(
   const offset = Math.max(Math.trunc(opts.offset ?? 0), 0);
   const includeContent = opts.includeContent ?? false;
 
-  const matchedChannels = await listChannelsLite(db, {
-    status: opts.status,
-    tag: opts.tag,
-  });
-  if (matchedChannels.length === 0) {
-    return { items: [], total_count: 0, has_more: false };
-  }
-
-  // Filter channel slugs in SQL when tag filter is active (or bounded by <= 90 binds per chunk).
-  // For the common no-tag case, join directly against channels status.
   const whereParts: string[] = [];
   const binds: unknown[] = [];
 
-  if (opts.tag !== undefined && opts.tag !== '') {
-    const channelSlugs = matchedChannels.map((c) => c.slug);
-    if (channelSlugs.length <= 80) {
-      whereParts.push(`i.channel_slug IN (${channelSlugs.map(() => '?').join(', ')})`);
-      binds.push(...channelSlugs);
-    } else {
-      // Fallback for unusually large channel counts: query all matching status and filter in JS below.
-      whereParts.push(
-        opts.status === 'all'
-          ? '1 = 1'
-          : opts.status === 'active' || opts.status === 'paused' || opts.status === 'archived'
-            ? 'c.status = ?'
-            : "c.status != 'archived'",
-      );
-      if (opts.status === 'active' || opts.status === 'paused' || opts.status === 'archived') {
-        binds.push(opts.status);
-      }
-    }
-  } else if (opts.status === 'all') {
+  if (opts.status === 'all') {
     whereParts.push('1 = 1');
   } else if (opts.status === 'active' || opts.status === 'paused' || opts.status === 'archived') {
     whereParts.push('c.status = ?');
     binds.push(opts.status);
   } else {
     whereParts.push("c.status != 'archived'");
+  }
+
+  const trimmedTag = opts.tag?.trim();
+  if (trimmedTag) {
+    whereParts.push('EXISTS (SELECT 1 FROM json_each(c.tags_json) WHERE value = ?)');
+    binds.push(trimmedTag);
   }
 
   const trimmedSince = opts.since?.trim();
@@ -903,8 +874,6 @@ export async function searchItems(
   binds.push(pattern, pattern, pattern, pattern, pattern);
 
   const whereSql = `WHERE ${whereParts.join(' AND ')}`;
-  const useJsTagFilter = opts.tag !== undefined && opts.tag !== '' && matchedChannels.length > 80;
-  const allowedSlugSet = useJsTagFilter ? new Set(matchedChannels.map((c) => c.slug)) : null;
 
   const columns = includeContent
     ? 'i.id, i.channel_slug, c.title AS channel_title, i.guid, i.guid_is_permalink, i.title, i.link, i.author, i.summary, i.content_format, i.content_md, i.content_html, i.categories_json, i.comments, i.enclosure_json, i.source_json, i.image, i.published_at, i.created_at, i.updated_at'
@@ -934,26 +903,6 @@ export async function searchItems(
       updated_at: row.updated_at,
     };
   };
-
-  if (useJsTagFilter) {
-    const { results } = await db
-      .prepare(
-        `SELECT ${columns}
-         FROM items i
-         INNER JOIN channels c ON c.slug = i.channel_slug
-         ${whereSql}
-         ORDER BY i.published_at DESC, i.id DESC`,
-      )
-      .bind(...binds)
-      .all<ItemRow & { channel_title: string }>();
-    const filtered = results.filter((row) => allowedSlugSet!.has(row.channel_slug));
-    const page = filtered.slice(offset, offset + limit).map(mapRow);
-    return {
-      items: page,
-      total_count: filtered.length,
-      has_more: offset + page.length < filtered.length,
-    };
-  }
 
   const [countRow, listResult] = await Promise.all([
     db

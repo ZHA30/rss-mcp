@@ -415,6 +415,16 @@ export const searchItemsShape = {
     .describe('Whether to include item body content (default false).'),
 };
 
+// 16) get_revision
+export const getRevisionShape = {
+  channel: z.string().trim().min(1).describe('Channel slug identifier.'),
+  version: z
+    .string()
+    .trim()
+    .min(1)
+    .describe('Revision version tag to inspect (e.g. "2026.12.29.1").'),
+};
+
 /**
  * Wrap a successful MCP tool payload as JSON text CallToolResult.
  */
@@ -423,7 +433,7 @@ export function mcpOk(data: unknown): CallToolResult {
     content: [
       {
         type: 'text',
-        text: JSON.stringify(data, null, 2),
+        text: JSON.stringify(data),
       },
     ],
   };
@@ -439,7 +449,7 @@ export function mcpError(message: string, details?: Record<string, unknown>): Ca
     content: [
       {
         type: 'text',
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload),
       },
     ],
   };

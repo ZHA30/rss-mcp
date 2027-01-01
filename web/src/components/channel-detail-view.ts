@@ -17,9 +17,14 @@ import {
 } from '../format';
 import { api, type RollbackApiResponse } from '../api';
 import { LocaleController, t } from '../i18n';
-import { isSafeHttpUrl } from '../validation';
-
-const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
+import {
+  isSafeHttpUrl,
+  MAX_TAG_LENGTH,
+  MAX_TAGS,
+  parseTagsInput,
+  SLUG_REGEX,
+  validateTagsList,
+} from '../validation';
 
 @customElement('rss-channel-detail-view')
 export class RssChannelDetailView extends LitElement {
@@ -825,10 +830,7 @@ export class RssChannelDetailView extends LitElement {
   }
 
   private currentNormalizedForm() {
-    const normalizedTags = this.tagsText
-      .split(/[,，\s]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const normalizedTags = parseTagsInput(this.tagsText);
     const currentTtl = this.ttl.trim() === '' ? null : Number(this.ttl.trim());
     return {
       slug: this.editSlug.trim().toLowerCase(),
@@ -1039,6 +1041,11 @@ export class RssChannelDetailView extends LitElement {
       errs.instructions = t('create.errInstructions', { max: MAX_CHANNEL_INSTRUCTIONS });
     }
 
+    const tags = parseTagsInput(this.tagsText);
+    if (validateTagsList(tags) !== 'ok') {
+      errs.tags = t('create.errTags', { maxTags: MAX_TAGS, maxLen: MAX_TAG_LENGTH });
+    }
+
     this.errors = errs;
     if (Object.keys(errs).length > 0) {
       if (errs.instructions && Object.keys(errs).length === 1) {
@@ -1053,11 +1060,6 @@ export class RssChannelDetailView extends LitElement {
       firstInvalid?.focus();
       return;
     }
-
-    const tags = this.tagsText
-      .split(/[,，\s]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
 
     const payload: UpdateChannelPayload = {
       title,
@@ -1565,6 +1567,8 @@ export class RssChannelDetailView extends LitElement {
                         label=${t('create.tags')}
                         .value=${this.tagsText}
                         ?disabled=${isArchived}
+                        ?error=${Boolean(this.errors.tags)}
+                        .errorText=${this.errors.tags ?? ''}
                         @input=${(e: Event) =>
                           (this.tagsText = (e.target as HTMLInputElement).value)}
                       ></md-outlined-text-field>
@@ -1944,7 +1948,7 @@ export class RssChannelDetailView extends LitElement {
                                   ${rollbackDryRun.channel_fields_reverted.map(
                                     (field) => html`
                                       <div class="diff-row">
-                                        <span class="tag-pill">${field}</span>
+                                        <span class="tag-pill">${this.formatChannelField(field)}</span>
                                       </div>
                                     `,
                                   )}
