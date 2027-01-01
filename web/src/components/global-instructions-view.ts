@@ -14,6 +14,8 @@ export class RssGlobalInstructionsView extends LitElement {
 
   @state() private draft = '';
   @state() private errorText = '';
+  private syncedSig = '';
+  private syncedDraft = '';
 
   static styles = css`
     *,
@@ -215,8 +217,23 @@ export class RssGlobalInstructionsView extends LitElement {
 
   protected willUpdate(changed: PropertyValues<this>) {
     if (changed.has('model') && this.model) {
-      this.draft = this.model.instructions ?? '';
-      this.errorText = '';
+      const nextInstructions = this.model.instructions ?? '';
+      const nextSig = `${this.model.version ?? ''}\n${nextInstructions}`;
+      if (!this.syncedSig) {
+        this.draft = nextInstructions;
+        this.syncedDraft = nextInstructions;
+        this.syncedSig = nextSig;
+        this.errorText = '';
+      } else if (nextSig !== this.syncedSig) {
+        const userEditedLocally = this.draft.trim() !== this.syncedDraft.trim();
+        const matchesIncoming = this.draft.trim() === nextInstructions.trim();
+        if (!userEditedLocally || matchesIncoming) {
+          this.draft = nextInstructions;
+          this.syncedDraft = nextInstructions;
+          this.syncedSig = nextSig;
+          this.errorText = '';
+        }
+      }
     }
   }
 

@@ -12,6 +12,7 @@ import {
   DbError,
   listChannels,
   MAX_CHANNEL_INSTRUCTIONS_LENGTH,
+  renameChannel,
   requireChannel,
   setChannelStatus,
   upsertChannel,
@@ -22,6 +23,7 @@ import {
   getRecentItemTitles,
   listItemsWithMeta,
   publishItems,
+  searchItems,
   type PreparedItem,
 } from '../db/items';
 import { acquireLease, releaseLease } from '../db/leases';
@@ -47,7 +49,9 @@ import {
   mcpOk,
   publishItemsShape,
   releaseLeaseShape,
+  renameChannelShape,
   rollbackChannelShape,
+  searchItemsShape,
   setChannelStatusShape,
   setGlobalInstructionsShape,
   upsertChannelShape,
@@ -76,18 +80,16 @@ const SERVER_VERSION = '0.1.0';
 function getFeedUrls(
   channel: Pick<Channel, 'slug'>,
   origin: string,
-  feedToken?: string,
 ) {
   return {
-    feed_url: buildFeedUrl(origin, channel.slug, 'xml', feedToken),
-    json_feed_url: buildFeedUrl(origin, channel.slug, 'json', feedToken),
+    feed_url: buildFeedUrl(origin, channel.slug, 'xml'),
+    json_feed_url: buildFeedUrl(origin, channel.slug, 'json'),
   };
 }
 
 async function formatChannelWithUrls<T extends Channel>(
   channel: T,
   origin: string,
-  feedToken?: string,
   opts?: { knownInstructionsHash?: string; includeInstructionsStatus?: boolean },
 ) {
   const instructionsHash = await computeInstructionsHash(channel.instructions);
@@ -114,7 +116,7 @@ async function formatChannelWithUrls<T extends Channel>(
               : ('included' as const),
         }
       : {}),
-    ...getFeedUrls(channel, origin, feedToken),
+    ...getFeedUrls(channel, origin),
   };
 
   if (isUnchanged) {
@@ -134,7 +136,6 @@ async function formatChannelWithUrls<T extends Channel>(
 async function formatChannelSummaryWithUrls(
   channel: ChannelSummary,
   origin: string,
-  feedToken?: string,
 ) {
   const { instructions, ...rest } = channel;
   const instructionsHash = await computeInstructionsHash(instructions);
@@ -146,7 +147,7 @@ async function formatChannelSummaryWithUrls(
     instructions_hash: instructionsHash,
     instructions_length: instructionsLength,
     instructions_max_length: MAX_CHANNEL_INSTRUCTIONS_LENGTH,
-    ...getFeedUrls(channel, origin, feedToken),
+    ...getFeedUrls(channel, origin),
   };
 }
 
@@ -198,11 +199,6 @@ function formatGlobalInstructionsBrief(
   };
 }
 
-function buildOpmlUrl(origin: string, feedToken?: string): string {
-  const base = `${origin.replace(/\/+$/, '')}/opml.xml`;
-  return feedToken ? `${base}?token=${encodeURIComponent(feedToken)}` : base;
-}
-
 function formatCompactRevision(rev: RevisionRecord) {
   const channelFields = rev.diff.channel
     ? Array.from(
@@ -225,6 +221,9 @@ function formatCompactRevision(rev: RevisionRecord) {
     created_at: rev.created_at,
     ...(rev.diff.rolled_back_to !== undefined
       ? { rolled_back_to: rev.diff.rolled_back_to }
+      : {}),
+    ...(rev.diff.renamed_from !== undefined
+      ? { renamed_from: rev.diff.renamed_from, renamed_to: rev.diff.renamed_to }
       : {}),
     ...(channelFields && channelFields.length > 0 ? { channel_fields: channelFields } : {}),
     ...(items && items.length > 0 ? { items } : {}),
@@ -258,14 +257,14 @@ function safeResource<A extends unknown[], R>(
 }
 
 /**
- * Instantiate a fresh stateless McpServer per request with all 13 RSS tools
+ * Instantiate a fresh stateless McpServer per request with all 15 RSS tools
  * and read-only resources (`rss://channels`, `rss://instructions`, and
  * `rss://channels/{slug}/instructions`) registered.
+ * Feed URLs are canonical and intentionally omit the feed token (subscribers append `?token=`).
  */
 export function createMcpServer(
   env: Env,
   origin: string,
-  resolvedFeedToken?: string,
 ): McpServer {
   const server = new McpServer(
     {
@@ -276,7 +275,6 @@ export function createMcpServer(
       instructions: SERVER_INSTRUCTIONS,
     },
   );
-  const feedToken = resolvedFeedToken?.trim() || undefined;
   const timeZone = env.TIMEZONE?.trim() || undefined;
 
   // 1) list_channels
@@ -284,7 +282,7 @@ export function createMcpServer(
     'list_channels',
     {
       description:
-        'List RSS channels (excludes archived by default) with item counts, recent_titles (up to 3 newest item titles as semantic anchors), has_instructions & instructions_hash metadata, feed URLs, OPML URL, and global_instructions metadata ({ configured, version, updated_at, length, max_length, remaining }).',
+        'List RSS channels (excludes archived by default) with item counts, recent_titles (up to 3 newest item titles as semantic anchors), has_instructions & instructions_hash metadata, canonical feed URLs (without token), and global_instructions metadata ({ configured, version, updated_at, length, max_length, remaining }).',
       inputSchema: listChannelsShape,
       annotations: {
         readOnlyHint: true,
@@ -303,13 +301,12 @@ export function createMcpServer(
           getGlobalInstructions(env.DB),
         ]);
         const formattedChannels = await Promise.all(
-          channels.map((ch) => formatChannelSummaryWithUrls(ch, origin, feedToken)),
+          channels.map((ch) => formatChannelSummaryWithUrls(ch, origin)),
         );
         return mcpOk({
           global_instructions: formatGlobalInstructionsMeta(globalInstructions),
           channels: formattedChannels,
           count: channels.length,
-          opml_url: buildOpmlUrl(origin, feedToken),
         });
       } catch (err) {
         return handleToolError(err);
@@ -322,7 +319,7 @@ export function createMcpServer(
     'get_channel',
     {
       description:
-        'Get full channel configuration (including channel instructions, instructions_hash, and length/remaining quota), feed URLs, global_instructions, recent 5 item titles, and recent revisions (compact summaries by default; pass include_revision_diffs: true for full diffs). Pass known_global_version and/or known_instructions_hash to skip repeating unchanged instructions.',
+        'Get full channel configuration (including channel instructions, instructions_hash, and length/remaining quota), canonical feed URLs (without token), global_instructions, recent 5 item titles, and recent revisions (compact summaries by default; pass include_revision_diffs: true for full diffs). Pass known_global_version and/or known_instructions_hash to skip repeating unchanged instructions.',
       inputSchema: getChannelShape,
       annotations: {
         readOnlyHint: true,
@@ -341,7 +338,7 @@ export function createMcpServer(
             getRecentItemTitles(env.DB, channel.slug, 5),
             listRevisions(env.DB, channel.slug, revisionsLimit),
             getGlobalInstructions(env.DB),
-            formatChannelWithUrls(channel, origin, feedToken, {
+            formatChannelWithUrls(channel, origin, {
               knownInstructionsHash: args.known_instructions_hash,
               includeInstructionsStatus: true,
             }),
@@ -403,7 +400,7 @@ export function createMcpServer(
           created: result.created,
           version: result.version,
           pruned: result.pruned ?? 0,
-          channel: await formatChannelWithUrls(result.channel, origin, feedToken),
+          channel: await formatChannelWithUrls(result.channel, origin),
         });
       } catch (err) {
         return handleToolError(err);
@@ -513,7 +510,7 @@ export function createMcpServer(
     'publish_items',
     {
       description:
-        'Publish or update 1 to 20 items per call (5–10 recommended for long HTML articles) to an existing active RSS channel. Each item requires title plus exactly one of content_md (Markdown) or content_html (raw HTML sanitized directly), and supports full RSS 2.0 optional fields. Returns per-item action (inserted/updated/unchanged), published_at_source, and new version.',
+        'Publish or update 1 to 50 items per call (5–15 recommended for long HTML articles) to an existing active RSS channel. Each item requires title plus exactly one of content_md (Markdown) or content_html (raw HTML sanitized directly), and supports full RSS 2.0 optional fields. Returns per-item action (inserted/updated/unchanged), published_at_source, canonical feed URLs (without token), and new version.',
       inputSchema: publishItemsShape,
       annotations: {
         readOnlyHint: false,
@@ -580,7 +577,7 @@ export function createMcpServer(
         }
 
         const result = await publishItems(env.DB, args.channel, preparedItems, timeZone);
-        const urls = getFeedUrls(result.channel, origin, feedToken);
+        const urls = getFeedUrls(result.channel, origin);
         return mcpOk({
           channel: result.channel.slug,
           version: result.version,
@@ -737,7 +734,7 @@ export function createMcpServer(
     'get_started',
     {
       description:
-        'Return onboarding context for this MCP server: maintenance workflow, ttl semantics, global instructions metadata, channel count, and OPML URL.',
+        'Return onboarding context for this MCP server: maintenance workflow, ttl semantics, global instructions metadata, and channel count.',
       inputSchema: getStartedShape,
       annotations: {
         readOnlyHint: true,
@@ -758,7 +755,6 @@ export function createMcpServer(
           ttl_semantics: TTL_SEMANTICS,
           global_instructions: formatGlobalInstructionsMeta(globalInstructions),
           channels_count: channels.length,
-          opml_url: buildOpmlUrl(origin, feedToken),
         });
       } catch (err) {
         return handleToolError(err);
@@ -822,6 +818,103 @@ export function createMcpServer(
     },
   );
 
+  // 14) rename_channel
+  server.registerTool(
+    'rename_channel',
+    {
+      description:
+        'Atomically rename a channel slug (hard cutover: old slug and feed URL stop working immediately, no redirect or archived copy). All items, full revision history, and any active lease move atomically to new_slug. Archived channels must be restored first.',
+      inputSchema: renameChannelShape,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const result = await renameChannel(env.DB, args.channel, args.new_slug, timeZone);
+        return mcpOk({
+          old_slug: result.old_slug,
+          new_slug: result.new_slug,
+          renamed: result.renamed,
+          version: result.version,
+          channel: await formatChannelWithUrls(result.channel, origin),
+        });
+      } catch (err) {
+        return handleToolError(err);
+      }
+    },
+  );
+
+  // 15) search_items
+  server.registerTool(
+    'search_items',
+    {
+      description:
+        'Search items across channels (excludes archived by default) using case-insensitive keyword matching across title, summary, link, and body content. Returns channel_slug, channel_title, pagination metadata (total_count, has_more), and matching items (without body by default).',
+      inputSchema: searchItemsShape,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const includeContent = args.include_content ?? false;
+        const limit = args.limit ?? 20;
+        const offset = args.offset ?? 0;
+
+        let sinceIso: string | undefined;
+        if (args.since !== undefined) {
+          const parsed = new Date(args.since);
+          if (Number.isNaN(parsed.getTime())) {
+            return mcpError(`Invalid since value "${args.since}"`, {
+              code: 'INVALID_INPUT',
+            });
+          }
+          sinceIso = parsed.toISOString();
+        }
+
+        const result = await searchItems(env.DB, {
+          query: args.query,
+          limit,
+          offset,
+          status: args.status,
+          tag: args.tag,
+          since: sinceIso,
+          includeContent,
+        });
+
+        const formattedItems = includeContent
+          ? result.items.map((item) => {
+              if (item.content_format === 'md') {
+                const { content_html: _html, ...rest } = item;
+                return rest;
+              }
+              const { content_md: _md, ...rest } = item;
+              return rest;
+            })
+          : result.items.map(({ content_md: _md, content_html: _html, ...rest }) => rest);
+
+        return mcpOk({
+          query: args.query,
+          count: formattedItems.length,
+          total_count: result.total_count,
+          has_more: result.has_more,
+          limit,
+          offset,
+          items: formattedItems,
+        });
+      } catch (err) {
+        return handleToolError(err);
+      }
+    },
+  );
+
   // Read-only Resource: rss://channels
   server.registerResource(
     'channels',
@@ -829,7 +922,7 @@ export function createMcpServer(
     {
       title: 'RSS Channels',
       description:
-        'JSON directory of active and paused RSS channels with feed URLs, OPML URL, and global_instructions metadata.',
+        'JSON directory of active and paused RSS channels with canonical feed URLs (without token) and global_instructions metadata.',
       mimeType: 'application/json',
     },
     safeResource(async (uri) => {
@@ -838,7 +931,7 @@ export function createMcpServer(
         getGlobalInstructions(env.DB),
       ]);
       const formattedChannels = await Promise.all(
-        channels.map((ch) => formatChannelSummaryWithUrls(ch, origin, feedToken)),
+        channels.map((ch) => formatChannelSummaryWithUrls(ch, origin)),
       );
       return {
         contents: [
@@ -850,7 +943,6 @@ export function createMcpServer(
                 global_instructions: formatGlobalInstructionsMeta(globalInstructions),
                 channels: formattedChannels,
                 count: channels.length,
-                opml_url: buildOpmlUrl(origin, feedToken),
               },
               null,
               2,

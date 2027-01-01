@@ -707,4 +707,59 @@ describe('OAuth 2.1 Full Flow (RFC 9728 / 8414 / 7591 / PKCE S256)', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('renames a channel slug via admin API and exposes renamed_from/renamed_to in revision summary', async () => {
+    const setupRes = await SELF.fetch(`${BASE}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', password: 'strong-password-123' }),
+    });
+    const cookie = extractSessionCookie(setupRes);
+
+    const createRes = await SELF.fetch(`${BASE}/api/admin/channels`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+      body: JSON.stringify({
+        slug: 'orig-feed',
+        title: 'Original Feed',
+        description: 'Before rename',
+        max_items: 20,
+        language: 'zh-CN',
+        tags: ['test'],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    const renameRes = await SELF.fetch(`${BASE}/api/admin/channels/orig-feed/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE },
+      body: JSON.stringify({ new_slug: 'renamed-feed' }),
+    });
+    expect(renameRes.status).toBe(200);
+    const renameBody = (await renameRes.json()) as {
+      old_slug: string;
+      new_slug: string;
+      renamed: boolean;
+      channel: { slug: string };
+    };
+    expect(renameBody.renamed).toBe(true);
+    expect(renameBody.old_slug).toBe('orig-feed');
+    expect(renameBody.new_slug).toBe('renamed-feed');
+    expect(renameBody.channel.slug).toBe('renamed-feed');
+
+    const oldDetail = await SELF.fetch(`${BASE}/api/admin/channels/orig-feed`, {
+      headers: { Cookie: cookie },
+    });
+    expect(oldDetail.status).toBe(404);
+
+    const newDetail = await SELF.fetch(`${BASE}/api/admin/channels/renamed-feed`, {
+      headers: { Cookie: cookie },
+    });
+    expect(newDetail.status).toBe(200);
+    const detailBody = (await newDetail.json()) as {
+      revisions: Array<{ renamed_from?: string; renamed_to?: string }>;
+    };
+    expect(detailBody.revisions[0]?.renamed_from).toBe('orig-feed');
+    expect(detailBody.revisions[0]?.renamed_to).toBe('renamed-feed');
+  });
 });

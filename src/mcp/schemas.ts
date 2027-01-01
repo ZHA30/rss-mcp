@@ -138,9 +138,9 @@ export const listItemsShape = {
     .number()
     .int()
     .min(1)
-    .max(50)
+    .max(100)
     .optional()
-    .describe('Maximum number of items to return (1..50, default 10).'),
+    .describe('Maximum number of items to return (1..100, default 10).'),
   offset: z
     .number()
     .int()
@@ -150,9 +150,9 @@ export const listItemsShape = {
   guids: z
     .array(z.string().trim().min(1))
     .min(1)
-    .max(50)
+    .max(100)
     .optional()
-    .describe('Optional list of specific item GUIDs to fetch.'),
+    .describe('Optional list of specific item GUIDs to fetch (1..100).'),
   query: z
     .string()
     .trim()
@@ -279,8 +279,8 @@ export const publishItemsShape = {
   items: z
     .array(publishItemSchema)
     .min(1)
-    .max(20)
-    .describe('Batch of 1..20 items to publish or update by GUID (5-10 recommended for long HTML articles).'),
+    .max(50)
+    .describe('Batch of 1..50 items to publish or update by GUID (5-15 recommended for long HTML articles to stay within revision diff size limits).'),
 };
 
 // 7) delete_items
@@ -365,6 +365,54 @@ export const releaseLeaseShape = {
     .max(128)
     .optional()
     .describe('Holder identifier used when acquiring the lease (provide lease_token or holder).'),
+};
+
+// 14) rename_channel
+export const renameChannelShape = {
+  channel: z.string().trim().min(1).describe('Current channel slug identifier (must not be archived).'),
+  new_slug: z
+    .string()
+    .trim()
+    .min(2)
+    .max(64)
+    .describe('Target channel slug (2-64 chars, lowercase alphanumeric and hyphens, no leading/trailing hyphen). Must not already exist. Old slug and feed URL stop working immediately; items, revisions, and active lease move atomically.'),
+};
+
+// 15) search_items
+export const searchItemsShape = {
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Case-insensitive keyword matching item title, summary, link, or body content (1-200 chars).'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe('Maximum number of items to return (1..100, default 20).'),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Number of items to skip for pagination (>= 0, default 0).'),
+  status: channelStatusFilterSchema
+    .optional()
+    .describe("Filter channels by status ('active', 'paused', 'archived', or 'all'). Defaults to non-archived channels."),
+  tag: z.string().trim().min(1).optional().describe('Optional exact channel tag filter.'),
+  since: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('Optional ISO 8601 timestamp lower bound (returns items with published_at >= since).'),
+  include_content: z
+    .boolean()
+    .optional()
+    .describe('Whether to include item body content (default false).'),
 };
 
 /**

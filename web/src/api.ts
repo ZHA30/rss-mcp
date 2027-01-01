@@ -111,6 +111,18 @@ export const api = {
       },
     ),
 
+  renameChannel: (slug: string, newSlug: string) =>
+    request<{
+      channel: ChannelModel;
+      old_slug: string;
+      new_slug: string;
+      renamed: boolean;
+      version: string;
+    }>(`/api/admin/channels/${encodeURIComponent(slug)}/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ new_slug: newSlug }),
+    }),
+
   setChannelStatus: (slug: string, status: ChannelStatus) =>
     request<{ channel: ChannelModel }>(
       `/api/admin/channels/${encodeURIComponent(slug)}/status`,

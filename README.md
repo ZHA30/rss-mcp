@@ -23,7 +23,7 @@ pnpm deploy
 
 ## Features
 
-- **MCP Publishing**: Exposes 10 management tools and 3 read-only resources with layered global/channel instructions and batch publishing.
+- **MCP Publishing**: Exposes 15 management tools and 3 read-only resources with layered global/channel instructions, cross-channel search, atomic slug rename, and batch publishing.
 - **OAuth 2.1**: Supports RFC 9728/8414/7591 discovery, dynamic client registration, PKCE `S256`, refresh token rotation, and grant revocation.
 - **Web Console**: Provides first-visit admin setup, channel management, instruction editing, rollback, key management, and bilingual UI.
 - **Feed Delivery**: Serves token-authenticated RSS 2.0, JSON Feed 1.1, and OPML 2.0 via `/feed/<slug>.xml`, `/feed/<slug>.json`, and `/opml.xml`.

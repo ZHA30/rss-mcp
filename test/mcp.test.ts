@@ -163,7 +163,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       'list_items',
       'publish_items',
       'release_lease',
+      'rename_channel',
       'rollback_channel',
+      'search_items',
       'set_channel_status',
       'set_global_instructions',
       'upsert_channel',
@@ -356,8 +358,8 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(aiCreate.data.channel.tags).toEqual(['ai', 'tech']);
     expect(aiCreate.data.channel.archived_at).toBeNull();
     expect(aiCreate.data.channel.purge_after).toBeNull();
-    expect(aiCreate.data.channel.feed_url).toBe(`${ORIGIN}/feed/ai-news.xml?token=${FEED_TOKEN}`);
-    expect(aiCreate.data.channel.json_feed_url).toBe(`${ORIGIN}/feed/ai-news.json?token=${FEED_TOKEN}`);
+    expect(aiCreate.data.channel.feed_url).toBe(`${ORIGIN}/feed/ai-news.xml`);
+    expect(aiCreate.data.channel.json_feed_url).toBe(`${ORIGIN}/feed/ai-news.json`);
 
     const notesCreate = await callTool<{
       created: boolean;
@@ -374,9 +376,9 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(notesCreate.isError).toBe(false);
     expect(notesCreate.data.pruned).toBe(0);
     expect(notesCreate.data.channel.tags).toEqual([]);
-    expect(notesCreate.data.channel.feed_url).toBe(`${ORIGIN}/feed/secret-notes.xml?token=${FEED_TOKEN}`);
+    expect(notesCreate.data.channel.feed_url).toBe(`${ORIGIN}/feed/secret-notes.xml`);
     expect(notesCreate.data.channel.json_feed_url).toBe(
-      `${ORIGIN}/feed/secret-notes.json?token=${FEED_TOKEN}`,
+      `${ORIGIN}/feed/secret-notes.json`,
     );
 
     // 2b. Patch-update an existing channel with partial fields preserves all other fields
@@ -410,7 +412,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       global_instructions: { configured: boolean; version: string | null; updated_at: string | null };
       channels: Array<{ slug: string; feed_url: string }>;
       count: number;
-      opml_url: string;
     };
     expect(resourceDirectory.global_instructions).toEqual({
       configured: false,
@@ -421,7 +422,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       remaining: 8000,
     });
     expect(resourceDirectory.count).toBe(2);
-    expect(resourceDirectory.opml_url).toBe(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
+    expect('opml_url' in resourceDirectory).toBe(false);
     expect(resourceDirectory.channels.map((c) => c.slug).sort()).toEqual([
       'ai-news',
       'secret-notes',
@@ -539,11 +540,10 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(pubNoOp.data.version).toBe(pubUpdate.data.version);
     expect(pubNoOp.data.items[0]?.action).toBe('unchanged');
 
-    // 5c. list_channels returns global_instructions metadata, recent_titles, and opml_url
+    // 5c. list_channels returns global_instructions metadata and recent_titles (no opml_url or token)
     const listed = await callTool<{
       global_instructions: { configured: boolean; version: string | null; updated_at: string | null };
-      opml_url: string;
-      channels: Array<{ slug: string; recent_titles: string[] }>;
+      channels: Array<{ slug: string; recent_titles: string[]; feed_url: string }>;
     }>('list_channels');
     expect(listed.isError).toBe(false);
     expect(listed.data.global_instructions).toEqual({
@@ -554,7 +554,8 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       max_length: 8000,
       remaining: 8000,
     });
-    expect(listed.data.opml_url).toBe(`${ORIGIN}/opml.xml?token=${FEED_TOKEN}`);
+    expect('opml_url' in listed.data).toBe(false);
+    expect(listed.data.channels.every((ch) => !ch.feed_url.includes('token='))).toBe(true);
     const aiChannel = listed.data.channels.find((ch) => ch.slug === 'ai-news');
     expect(aiChannel?.recent_titles).toEqual(['Second Post', 'First Post (Updated)']);
     const secretChannel = listed.data.channels.find((ch) => ch.slug === 'secret-notes');
@@ -1049,17 +1050,17 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(pubJson.favicon).toBe('https://cdn.example.com/pub.png');
   });
 
-  it('rejects publish_items batches exceeding 20 items and supports list_items query filter', async () => {
+  it('enforces publish_items 50-item cap and revision diff size guard, and supports list_items limit 100 and query filter', async () => {
     await callTool('upsert_channel', {
       channel: 'batch-cap',
       title: 'Batch Cap',
-      description: 'Tests 20-item cap and search',
-      max_items: 50,
+      description: 'Tests 50-item cap, 100-item list limit, and search',
+      max_items: 150,
       language: 'en-US',
       tags: [],
     });
 
-    const tooMany = Array.from({ length: 21 }, (_, idx) => ({
+    const tooMany = Array.from({ length: 51 }, (_, idx) => ({
       guid: `g-${idx}`,
       title: `Item ${idx}`,
       content_md: `Body ${idx}`,
@@ -1069,6 +1070,43 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       items: tooMany,
     });
     expect(rejected.isError).toBe(true);
+
+    // 50 items succeeds in a single batch
+    const fiftyBatch = Array.from({ length: 50 }, (_, idx) => ({
+      guid: `b-${idx}`,
+      title: `Batch Item ${idx}`,
+      content_md: `Body ${idx}`,
+    }));
+    const okFifty = await callTool<{ inserted: number }>('publish_items', {
+      channel: 'batch-cap',
+      items: fiftyBatch,
+    });
+    expect(okFifty.isError).toBe(false);
+    expect(okFifty.data.inserted).toBe(50);
+
+    // Oversized revision diff is rejected with a clear INVALID_INPUT error
+    const bigBody = 'x'.repeat(200_000);
+    const oversized = await callTool<{ code: string; error: string }>('publish_items', {
+      channel: 'batch-cap',
+      items: Array.from({ length: 5 }, (_, idx) => ({
+        guid: `big-${idx}`,
+        title: `Big ${idx}`,
+        content_md: bigBody,
+      })),
+    });
+    expect(oversized.isError).toBe(true);
+    expect(oversized.data.code).toBe('INVALID_INPUT');
+    expect(oversized.data.error).toContain('too large');
+
+    // list_items supports limit: 100 and guids array up to 100 without hitting D1 bind limit
+    const allGuids = Array.from({ length: 100 }, (_, idx) => `b-${idx}`);
+    const list100 = await callTool<{ count: number }>('list_items', {
+      channel: 'batch-cap',
+      limit: 100,
+      guids: allGuids,
+    });
+    expect(list100.isError).toBe(false);
+    expect(list100.data.count).toBe(50);
 
     const okBatch = await callTool<{ inserted: number }>('publish_items', {
       channel: 'batch-cap',
@@ -1375,7 +1413,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       global_instructions: { configured: boolean; version: string | null; updated_at: string | null };
       channels: Array<Record<string, unknown>>;
       count: number;
-      opml_url: string;
     };
     expect(resourceDirectory.global_instructions).toEqual({
       configured: false,
@@ -1840,7 +1877,6 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
       ttl_semantics: string;
       global_instructions: { configured: boolean; version: number };
       channels_count: number;
-      opml_url: string;
     }>('get_started', {});
 
     expect(res.isError).toBe(false);
@@ -1849,7 +1885,7 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
     expect(res.data.ttl_semantics).toContain('minutes');
     expect(typeof res.data.channels_count).toBe('number');
     expect(res.data.global_instructions).toHaveProperty('version');
-    expect(res.data.opml_url).toContain('/opml.xml');
+    expect('opml_url' in res.data).toBe(false);
   });
 
   it('supports cooperative channel run leases (acquire, renew, conflict, release, expiry takeover)', async () => {
@@ -2030,5 +2066,200 @@ describe('MCP tools, resources, and end-to-end feed serving', () => {
         { domain: 'news.ycombinator.com', count: 1 },
       ],
     });
+  });
+
+  it('atomically renames channel slug while moving items, revision history, and active lease', async () => {
+    await callTool('upsert_channel', {
+      channel: 'old-slug',
+      title: 'Rename Target',
+      description: 'Original channel',
+      max_items: 20,
+      language: 'zh-CN',
+      tags: ['news'],
+    });
+    const pub = await callTool<{ version: string }>('publish_items', {
+      channel: 'old-slug',
+      items: [{ guid: 'r1', title: 'Moved Item', content_md: 'Keep me intact' }],
+    });
+    await callTool('upsert_channel', {
+      channel: 'old-slug',
+      description: 'Updated description',
+    });
+    const lease = await callTool<{ acquired: boolean; lease?: { lease_token: string } }>('acquire_lease', {
+      channel: 'old-slug',
+      holder: 'agent-1',
+    });
+    expect(lease.data.acquired).toBe(true);
+
+    // Reject renaming into an existing slug
+    await callTool('upsert_channel', {
+      channel: 'taken-slug',
+      title: 'Taken',
+      description: 'Already exists',
+      max_items: 10,
+      language: 'zh-CN',
+      tags: [],
+    });
+    const conflict = await callTool<{ code: string }>('rename_channel', {
+      channel: 'old-slug',
+      new_slug: 'taken-slug',
+    });
+    expect(conflict.isError).toBe(true);
+    expect(conflict.data.code).toBe('CONFLICT');
+
+    // Perform atomic rename
+    const renamed = await callTool<{
+      old_slug: string;
+      new_slug: string;
+      renamed: boolean;
+      channel: { slug: string; feed_url: string; description: string };
+    }>('rename_channel', {
+      channel: 'old-slug',
+      new_slug: 'new-slug',
+    });
+    expect(renamed.isError).toBe(false);
+    expect(renamed.data.renamed).toBe(true);
+    expect(renamed.data.old_slug).toBe('old-slug');
+    expect(renamed.data.new_slug).toBe('new-slug');
+    expect(renamed.data.channel.feed_url).toBe(`${ORIGIN}/feed/new-slug.xml`);
+    expect(renamed.data.channel.description).toBe('Updated description');
+
+    // Old slug returns 404 on feed and CHANNEL_NOT_FOUND on MCP
+    const oldFeed = await SELF.fetch(`${ORIGIN}/feed/old-slug.xml?token=${FEED_TOKEN}`);
+    expect(oldFeed.status).toBe(404);
+    const oldGet = await callTool<{ code: string }>('get_channel', { channel: 'old-slug' });
+    expect(oldGet.isError).toBe(true);
+    expect(oldGet.data.code).toBe('CHANNEL_NOT_FOUND');
+
+    // New slug serves feed with migrated item
+    const newFeed = await SELF.fetch(`${ORIGIN}/feed/new-slug.xml?token=${FEED_TOKEN}`);
+    expect(newFeed.status).toBe(200);
+    expect(await newFeed.text()).toContain('Moved Item');
+
+    // Active lease moved with channel
+    const releaseRes = await callTool<{ released: boolean }>('release_lease', {
+      channel: 'new-slug',
+      lease_token: lease.data.lease!.lease_token,
+    });
+    expect(releaseRes.data.released).toBe(true);
+
+    // Revision history preserved and rollback across rename works
+    const detail = await callTool<{
+      recent_revisions: Array<{ version: string; renamed_from?: string; renamed_to?: string }>;
+    }>('get_channel', { channel: 'new-slug', revisions_limit: 10 });
+    expect(detail.data.recent_revisions[0]?.renamed_from).toBe('old-slug');
+    expect(detail.data.recent_revisions[0]?.renamed_to).toBe('new-slug');
+    expect(detail.data.recent_revisions.length).toBe(4);
+
+    const rolled = await callTool<{ channel_fields_reverted: string[] }>('rollback_channel', {
+      channel: 'new-slug',
+      target_version: pub.data.version,
+    });
+    expect(rolled.isError).toBe(false);
+    expect(rolled.data.channel_fields_reverted).toContain('description');
+
+    // Archived channels cannot be renamed
+    await callTool('set_channel_status', { channel: 'new-slug', status: 'archived' });
+    const archivedErr = await callTool<{ code: string }>('rename_channel', {
+      channel: 'new-slug',
+      new_slug: 'after-archive',
+    });
+    expect(archivedErr.isError).toBe(true);
+    expect(archivedErr.data.code).toBe('CHANNEL_ARCHIVED');
+  });
+
+  it('supports cross-channel search_items with status, tag, since, and include_content filters', async () => {
+    await callTool('upsert_channel', {
+      channel: 'alpha',
+      title: 'Alpha News',
+      description: 'Tech channel',
+      max_items: 20,
+      language: 'en-US',
+      tags: ['tech'],
+    });
+    await callTool('upsert_channel', {
+      channel: 'beta',
+      title: 'Beta Digest',
+      description: 'Daily channel',
+      max_items: 20,
+      language: 'zh-CN',
+      tags: ['daily'],
+    });
+    await callTool('upsert_channel', {
+      channel: 'gamma-arch',
+      title: 'Gamma Archived',
+      description: 'Old channel',
+      max_items: 20,
+      language: 'en-US',
+      tags: ['tech'],
+    });
+
+    await callTool('publish_items', {
+      channel: 'alpha',
+      items: [
+        {
+          guid: 'a1',
+          title: 'Release of Quantum Widget',
+          content_md: 'Alpha body mentioning cobalt.',
+          published_at: '2026-12-20T00:00:00.000Z',
+        },
+      ],
+    });
+    await callTool('publish_items', {
+      channel: 'beta',
+      items: [
+        {
+          guid: 'b1',
+          title: 'Weekly Roundup',
+          content_md: 'Mentions Quantum Widget in body.',
+          published_at: '2026-12-25T00:00:00.000Z',
+        },
+      ],
+    });
+    await callTool('publish_items', {
+      channel: 'gamma-arch',
+      items: [
+        {
+          guid: 'g1',
+          title: 'Archived Quantum Widget',
+          content_md: 'Hidden by default.',
+          published_at: '2026-12-26T00:00:00.000Z',
+        },
+      ],
+    });
+    await callTool('set_channel_status', { channel: 'gamma-arch', status: 'archived' });
+
+    const defaultSearch = await callTool<{
+      total_count: number;
+      has_more: boolean;
+      items: Array<{ channel_slug: string; channel_title: string; guid: string; content_md?: string }>;
+    }>('search_items', { query: 'quantum widget' });
+    expect(defaultSearch.isError).toBe(false);
+    expect(defaultSearch.data.total_count).toBe(2);
+    expect(defaultSearch.data.has_more).toBe(false);
+    expect(defaultSearch.data.items.map((i) => i.channel_slug)).toEqual(['beta', 'alpha']);
+    expect(defaultSearch.data.items[0]?.channel_title).toBe('Beta Digest');
+    expect('content_md' in (defaultSearch.data.items[0] ?? {})).toBe(false);
+
+    const withAll = await callTool<{ total_count: number }>('search_items', {
+      query: 'quantum widget',
+      status: 'all',
+    });
+    expect(withAll.data.total_count).toBe(3);
+
+    const byTag = await callTool<{ items: Array<{ channel_slug: string; content_md?: string }> }>('search_items', {
+      query: 'cobalt',
+      tag: 'tech',
+      include_content: true,
+    });
+    expect(byTag.data.items.length).toBe(1);
+    expect(byTag.data.items[0]?.channel_slug).toBe('alpha');
+    expect(byTag.data.items[0]?.content_md).toContain('cobalt');
+
+    const bySince = await callTool<{ items: Array<{ channel_slug: string }> }>('search_items', {
+      query: 'quantum widget',
+      since: '2026-12-22T00:00:00.000Z',
+    });
+    expect(bySince.data.items.map((i) => i.channel_slug)).toEqual(['beta']);
   });
 });

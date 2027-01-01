@@ -1,7 +1,8 @@
-import { buildPruneRevisionsStmt, DbError, requireChannel } from './channels.js';
+import { buildPruneRevisionsStmt, DbError, listChannelsLite, requireChannel } from './channels.js';
 import { chunk, executeOptimisticBatch, withOptimisticRetry } from './optimistic.js';
 import {
   type Channel,
+  type ChannelStatus,
   enclosuresEqual,
   type ItemContentFormat,
   type ItemEnclosure,
@@ -19,6 +20,8 @@ import {
 import { computeNextVersion } from './version-tag.js';
 
 const MAX_LIST_LIMIT = 500;
+const MAX_REVISION_DIFF_BYTES = 1_500_000;
+const utf8Encoder = new TextEncoder();
 
 export interface PreparedItem {
   guid: string;
@@ -124,9 +127,14 @@ function buildListItemsWhere(
   const binds: unknown[] = [slug];
 
   if (opts?.guids && opts.guids.length > 0) {
-    const placeholders = opts.guids.map(() => '?').join(', ');
-    whereSql += ` AND guid IN (${placeholders})`;
-    binds.push(...opts.guids);
+    if (opts.guids.length <= 80) {
+      const placeholders = opts.guids.map(() => '?').join(', ');
+      whereSql += ` AND guid IN (${placeholders})`;
+      binds.push(...opts.guids);
+    } else {
+      whereSql += ' AND guid IN (SELECT value FROM json_each(?))';
+      binds.push(JSON.stringify(opts.guids));
+    }
   }
 
   const trimmedSince = opts?.since?.trim();
@@ -604,6 +612,15 @@ export async function publishItems(
       timeZone,
     );
     const diff: RevisionDiff = { items: itemDiffs };
+    const diffJson = JSON.stringify(diff);
+    const diffBytes = utf8Encoder.encode(diffJson).byteLength;
+    if (diffBytes > MAX_REVISION_DIFF_BYTES) {
+      throw new DbError(
+        'INVALID_INPUT',
+        `Batch revision diff is too large (${Math.round(diffBytes / 1024)} KB, limit ${Math.round(MAX_REVISION_DIFF_BYTES / 1024)} KB). Split this batch into smaller calls (e.g. 5-15 items for long articles).`,
+        { channel: slug, diff_bytes: diffBytes, max_diff_bytes: MAX_REVISION_DIFF_BYTES },
+      );
+    }
     const summaryParts = [`${inserted} inserted`, `${updated} updated`];
     if (unchanged > 0) summaryParts.push(`${unchanged} unchanged`);
     if (pruned > 0) summaryParts.push(`${pruned} pruned`);
@@ -623,7 +640,7 @@ export async function publishItems(
           `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .bind(slug, newVersion, 'publish_items', summary, JSON.stringify(diff), now),
+        .bind(slug, newVersion, 'publish_items', summary, diffJson, now),
       buildPruneRevisionsStmt(db, slug),
     );
 
@@ -796,6 +813,178 @@ export async function deleteItem(
 export interface ChannelDomainStat {
   domain: string;
   count: number;
+}
+
+export interface SearchItemsOptions {
+  query: string;
+  limit?: number;
+  offset?: number;
+  status?: ChannelStatus | 'all';
+  tag?: string;
+  since?: string;
+  includeContent?: boolean;
+}
+
+export interface SearchItemResult extends ItemSnapshot {
+  channel_slug: string;
+  channel_title: string;
+}
+
+export interface SearchItemsWithMetaResult {
+  items: SearchItemResult[];
+  total_count: number;
+  has_more: boolean;
+}
+
+export async function searchItems(
+  db: D1Database,
+  opts: SearchItemsOptions,
+): Promise<SearchItemsWithMetaResult> {
+  const trimmedQuery = opts.query.trim();
+  if (!trimmedQuery) {
+    throw new DbError('INVALID_INPUT', 'query must be a non-empty string.');
+  }
+
+  const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 20), 1), 100);
+  const offset = Math.max(Math.trunc(opts.offset ?? 0), 0);
+  const includeContent = opts.includeContent ?? false;
+
+  const matchedChannels = await listChannelsLite(db, {
+    status: opts.status,
+    tag: opts.tag,
+  });
+  if (matchedChannels.length === 0) {
+    return { items: [], total_count: 0, has_more: false };
+  }
+
+  // Filter channel slugs in SQL when tag filter is active (or bounded by <= 90 binds per chunk).
+  // For the common no-tag case, join directly against channels status.
+  const whereParts: string[] = [];
+  const binds: unknown[] = [];
+
+  if (opts.tag !== undefined && opts.tag !== '') {
+    const channelSlugs = matchedChannels.map((c) => c.slug);
+    if (channelSlugs.length <= 80) {
+      whereParts.push(`i.channel_slug IN (${channelSlugs.map(() => '?').join(', ')})`);
+      binds.push(...channelSlugs);
+    } else {
+      // Fallback for unusually large channel counts: query all matching status and filter in JS below.
+      whereParts.push(
+        opts.status === 'all'
+          ? '1 = 1'
+          : opts.status === 'active' || opts.status === 'paused' || opts.status === 'archived'
+            ? 'c.status = ?'
+            : "c.status != 'archived'",
+      );
+      if (opts.status === 'active' || opts.status === 'paused' || opts.status === 'archived') {
+        binds.push(opts.status);
+      }
+    }
+  } else if (opts.status === 'all') {
+    whereParts.push('1 = 1');
+  } else if (opts.status === 'active' || opts.status === 'paused' || opts.status === 'archived') {
+    whereParts.push('c.status = ?');
+    binds.push(opts.status);
+  } else {
+    whereParts.push("c.status != 'archived'");
+  }
+
+  const trimmedSince = opts.since?.trim();
+  if (trimmedSince) {
+    whereParts.push('i.published_at >= ?');
+    binds.push(trimmedSince);
+  }
+
+  const escaped = trimmedQuery.replace(/[\\%_]/g, '\\$&');
+  const pattern = `%${escaped}%`;
+  whereParts.push(
+    "(LOWER(i.title) LIKE LOWER(?) ESCAPE '\\' OR LOWER(i.summary) LIKE LOWER(?) ESCAPE '\\' OR LOWER(i.link) LIKE LOWER(?) ESCAPE '\\' OR LOWER(i.content_md) LIKE LOWER(?) ESCAPE '\\' OR LOWER(i.content_html) LIKE LOWER(?) ESCAPE '\\')",
+  );
+  binds.push(pattern, pattern, pattern, pattern, pattern);
+
+  const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+  const useJsTagFilter = opts.tag !== undefined && opts.tag !== '' && matchedChannels.length > 80;
+  const allowedSlugSet = useJsTagFilter ? new Set(matchedChannels.map((c) => c.slug)) : null;
+
+  const columns = includeContent
+    ? 'i.id, i.channel_slug, c.title AS channel_title, i.guid, i.guid_is_permalink, i.title, i.link, i.author, i.summary, i.content_format, i.content_md, i.content_html, i.categories_json, i.comments, i.enclosure_json, i.source_json, i.image, i.published_at, i.created_at, i.updated_at'
+    : 'i.id, i.channel_slug, c.title AS channel_title, i.guid, i.guid_is_permalink, i.title, i.link, i.author, i.summary, i.content_format, i.categories_json, i.comments, i.enclosure_json, i.source_json, i.image, i.published_at, i.created_at, i.updated_at';
+
+  const mapRow = (row: ItemRow & { channel_title: string }): SearchItemResult => {
+    const contentFormat: ItemContentFormat = row.content_format === 'html' ? 'html' : 'md';
+    return {
+      channel_slug: row.channel_slug,
+      channel_title: row.channel_title,
+      guid: row.guid,
+      guid_is_permalink: row.guid_is_permalink === 1,
+      title: row.title,
+      link: row.link,
+      author: row.author,
+      summary: row.summary,
+      content_format: contentFormat,
+      content_md: contentFormat === 'html' ? null : includeContent ? row.content_md : '',
+      content_html: includeContent ? row.content_html : '',
+      categories: parseCategoriesJson(row.categories_json),
+      comments: row.comments ?? null,
+      enclosure: parseEnclosureJson(row.enclosure_json),
+      source: parseSourceJson(row.source_json),
+      image: row.image ?? null,
+      published_at: row.published_at,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  };
+
+  if (useJsTagFilter) {
+    const { results } = await db
+      .prepare(
+        `SELECT ${columns}
+         FROM items i
+         INNER JOIN channels c ON c.slug = i.channel_slug
+         ${whereSql}
+         ORDER BY i.published_at DESC, i.id DESC`,
+      )
+      .bind(...binds)
+      .all<ItemRow & { channel_title: string }>();
+    const filtered = results.filter((row) => allowedSlugSet!.has(row.channel_slug));
+    const page = filtered.slice(offset, offset + limit).map(mapRow);
+    return {
+      items: page,
+      total_count: filtered.length,
+      has_more: offset + page.length < filtered.length,
+    };
+  }
+
+  const [countRow, listResult] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM items i
+         INNER JOIN channels c ON c.slug = i.channel_slug
+         ${whereSql}`,
+      )
+      .bind(...binds)
+      .first<{ cnt: number }>(),
+    db
+      .prepare(
+        `SELECT ${columns}
+         FROM items i
+         INNER JOIN channels c ON c.slug = i.channel_slug
+         ${whereSql}
+         ORDER BY i.published_at DESC, i.id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...binds, limit, offset)
+      .all<ItemRow & { channel_title: string }>(),
+  ]);
+
+  const totalCount = Number(countRow?.cnt ?? 0);
+  const items = listResult.results.map(mapRow);
+  return {
+    items,
+    total_count: totalCount,
+    has_more: offset + items.length < totalCount,
+  };
 }
 
 export interface ChannelStats {

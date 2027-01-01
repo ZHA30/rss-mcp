@@ -62,6 +62,14 @@ export interface SetChannelStatusResult {
   version: string;
 }
 
+export interface RenameChannelResult {
+  channel: Channel;
+  old_slug: string;
+  new_slug: string;
+  renamed: boolean;
+  version: string;
+}
+
 export function channelToMetaSnapshot(channel: Channel): ChannelMetaSnapshot {
   return {
     title: channel.title,
@@ -819,6 +827,155 @@ export async function unarchiveChannel(
       ? existing.previous_status
       : 'paused';
   return setChannelStatus(db, slug, target, timeZone);
+}
+
+export async function renameChannel(
+  db: D1Database,
+  oldSlug: string,
+  newSlug: string,
+  timeZone?: string,
+): Promise<RenameChannelResult> {
+  const trimmedOld = oldSlug.trim();
+  const trimmedNew = newSlug.trim();
+  if (!SLUG_REGEX.test(trimmedNew)) {
+    throw new DbError(
+      'INVALID_SLUG',
+      `Invalid target channel slug "${trimmedNew}". Must be 2-64 chars, lowercase alphanumeric and hyphens, no leading/trailing hyphen.`,
+      { channel: trimmedOld, new_slug: trimmedNew },
+    );
+  }
+
+  if (trimmedOld !== trimmedNew) {
+    const existingTarget = await getChannel(db, trimmedNew);
+    if (existingTarget) {
+      throw new DbError(
+        'CONFLICT',
+        `Channel "${trimmedNew}" already exists.`,
+        { channel: trimmedOld, new_slug: trimmedNew },
+      );
+    }
+  }
+
+  return withOptimisticRetry(async () => {
+    const existing = await requireChannel(db, trimmedOld);
+    if (existing.status === 'archived') {
+      throw new DbError(
+        'CHANNEL_ARCHIVED',
+        `Channel "${existing.slug}" is archived and cannot be renamed. Restore status to "active" or "paused" first.`,
+        { channel: existing.slug, status: existing.status },
+      );
+    }
+
+    if (existing.slug === trimmedNew) {
+      return {
+        channel: existing,
+        old_slug: existing.slug,
+        new_slug: trimmedNew,
+        renamed: false,
+        version: existing.version,
+      };
+    }
+
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const newVersion = await computeNextVersion(
+      db,
+      existing.slug,
+      nowDate,
+      existing.version,
+      timeZone,
+    );
+    const diff: RevisionDiff = {
+      renamed_from: existing.slug,
+      renamed_to: trimmedNew,
+    };
+    const summary = `Renamed channel slug from "${existing.slug}" to "${trimmedNew}"`;
+
+    const stmts = [
+      db
+        .prepare(
+          `INSERT INTO channels (
+            slug, title, description, tags_json, site_url, image_url, ttl, instructions, language,
+            max_items, status, previous_status, archived_at, version,
+            last_published_at, created_at, updated_at
+          )
+          SELECT ?, title, description, tags_json, site_url, image_url, ttl, instructions, language,
+                 max_items, status, previous_status, archived_at, ?,
+                 last_published_at, created_at, ?
+          FROM channels
+          WHERE slug = ? AND version = ?`,
+        )
+        .bind(trimmedNew, newVersion, now, existing.slug, existing.version),
+      db
+        .prepare(
+          `UPDATE items SET channel_slug = ?
+           WHERE channel_slug = ?
+             AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(trimmedNew, existing.slug, existing.slug, existing.version),
+      db
+        .prepare(
+          `UPDATE revisions SET channel_slug = ?
+           WHERE channel_slug = ?
+             AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(trimmedNew, existing.slug, existing.slug, existing.version),
+      db
+        .prepare(
+          `UPDATE channel_leases SET channel_slug = ?
+           WHERE channel_slug = ?
+             AND EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(trimmedNew, existing.slug, existing.slug, existing.version),
+      db
+        .prepare(
+          `INSERT INTO revisions (channel_slug, version, action, summary, diff_json, created_at)
+           SELECT ?, ?, 'update_channel', ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM channels WHERE slug = ? AND version = ?)`,
+        )
+        .bind(
+          trimmedNew,
+          newVersion,
+          summary,
+          JSON.stringify(diff),
+          now,
+          existing.slug,
+          existing.version,
+        ),
+      db
+        .prepare('DELETE FROM channels WHERE slug = ? AND version = ?')
+        .bind(existing.slug, existing.version),
+      buildPruneRevisionsStmt(db, trimmedNew),
+    ];
+
+    try {
+      await executeOptimisticBatch(db, stmts, existing.slug, existing.version, 5);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('UNIQUE constraint failed') && err.message.includes('channels.slug')) {
+        throw new DbError(
+          'CONFLICT',
+          `Channel "${trimmedNew}" already exists.`,
+          { channel: existing.slug, new_slug: trimmedNew },
+        );
+      }
+      throw err;
+    }
+
+    const renamedChannel: Channel = {
+      ...existing,
+      slug: trimmedNew,
+      version: newVersion,
+      updated_at: now,
+    };
+
+    return {
+      channel: renamedChannel,
+      old_slug: existing.slug,
+      new_slug: trimmedNew,
+      renamed: true,
+      version: newVersion,
+    };
+  });
 }
 
 export async function purgeExpiredArchivedChannels(

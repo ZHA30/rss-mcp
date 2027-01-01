@@ -10,6 +10,7 @@ import {
   getChannel,
   listChannels,
   listChannelsLite,
+  renameChannel,
   setChannelStatus,
   unarchiveChannel,
   upsertChannel,
@@ -165,6 +166,9 @@ function serializeRevision(rev: RevisionRecord) {
     ...(rev.diff.rolled_back_to !== undefined
       ? { rolled_back_to: rev.diff.rolled_back_to }
       : {}),
+    ...(rev.diff.renamed_from !== undefined
+      ? { renamed_from: rev.diff.renamed_from, renamed_to: rev.diff.renamed_to }
+      : {}),
   };
 }
 
@@ -259,6 +263,7 @@ const credentialsSchema = z.object({
   password: z.string().default(''),
 });
 const createChannelSchema = channelFieldsSchema.extend({ slug: z.string().default('') });
+const renameChannelSchema = z.object({ new_slug: z.string().default('') });
 const statusSchema = z.object({ status: z.enum(['active', 'paused', 'archived']) });
 const rollbackSchema = z.object({
   target_version: z.string().trim().min(1).optional(),
@@ -490,6 +495,33 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({
         channel: serialized,
         pruned: result.pruned ?? 0,
+      });
+    } catch (err) {
+      return handleDbError(c, err);
+    }
+  });
+
+  // Rename channel slug (atomic hard cutover)
+  admin.post('/channels/:slug/rename', async (c) => {
+    const slug = c.req.param('slug');
+    const parsed = await parseBody(c, renameChannelSchema);
+    if (!parsed.ok) return parsed.res;
+    const newSlug = parsed.data.new_slug.trim().toLowerCase();
+
+    try {
+      const result = await renameChannel(c.env.DB, slug, newSlug, c.env.TIMEZONE);
+      const origin = new URL(c.req.url).origin;
+      const [feedToken, itemCount] = await Promise.all([
+        resolveEffectiveFeedToken(c.env.DB),
+        countItems(c.env.DB, result.new_slug),
+      ]);
+      const serialized = await serializeChannel(result.channel, origin, feedToken, itemCount);
+      return c.json({
+        channel: serialized,
+        old_slug: result.old_slug,
+        new_slug: result.new_slug,
+        renamed: result.renamed,
+        version: result.version,
       });
     } catch (err) {
       return handleDbError(c, err);

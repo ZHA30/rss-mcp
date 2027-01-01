@@ -64,6 +64,8 @@ export interface RevisionItem {
     to: ChannelStatus;
   };
   rolled_back_to?: string;
+  renamed_from?: string;
+  renamed_to?: string;
 }
 
 export interface ItemEnclosure {

@@ -178,6 +178,8 @@ export interface RevisionDiff {
   };
   items?: RevisionItemDiff[];
   rolled_back_to?: string;
+  renamed_from?: string;
+  renamed_to?: string;
 }
 
 export interface RevisionRow {

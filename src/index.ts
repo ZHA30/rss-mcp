@@ -83,8 +83,7 @@ app.on(['GET', 'HEAD'], '/favicon.svg', (c) => {
 app.all('/mcp', bearerAuthMiddleware, async (c) => {
   await ensureSchema(c.env.DB);
   const origin = new URL(c.req.url).origin;
-  const effectiveFeedToken = await resolveEffectiveFeedToken(c.env.DB);
-  const server = createMcpServer(c.env, origin, effectiveFeedToken);
+  const server = createMcpServer(c.env, origin);
   const transport = new StreamableHTTPTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

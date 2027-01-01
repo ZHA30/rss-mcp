@@ -124,6 +124,11 @@ export class RssMcpApp extends LitElement {
   private syncingHash = false;
   private detailLoadSeq: Record<string, number> = {};
   private timers = new Set<number>();
+  private autoRefreshTimer: number | undefined;
+  private lastRefreshAt = 0;
+  private refreshInFlight = false;
+  private static readonly AUTO_REFRESH_INTERVAL_MS = 15_000;
+  private static readonly MIN_AUTO_REFRESH_GAP_MS = 5_000;
 
   constructor() {
     super();
@@ -153,8 +158,36 @@ export class RssMcpApp extends LitElement {
     window.addEventListener('hashchange', this.handleHashChange);
     window.addEventListener('keydown', this.handleGlobalKeydown);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
+    window.addEventListener('focus', this.handleWindowFocus);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.syncDocumentTitle();
     void this.bootstrapAuth();
+  }
+
+  private handleWindowFocus = () => {
+    void this.refreshData({ silent: true });
+  };
+
+  private handleVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      void this.refreshData({ silent: true });
+    }
+  };
+
+  private startAutoRefresh() {
+    if (this.autoRefreshTimer !== undefined) return;
+    this.autoRefreshTimer = window.setInterval(() => {
+      if (this.authenticated && document.visibilityState === 'visible') {
+        void this.refreshData({ silent: true });
+      }
+    }, RssMcpApp.AUTO_REFRESH_INTERVAL_MS);
+  }
+
+  private stopAutoRefresh() {
+    if (this.autoRefreshTimer !== undefined) {
+      window.clearInterval(this.autoRefreshTimer);
+      this.autoRefreshTimer = undefined;
+    }
   }
 
   private async bootstrapAuth() {
@@ -174,6 +207,8 @@ export class RssMcpApp extends LitElement {
   }
 
   private async loadAllData() {
+    this.startAutoRefresh();
+    this.lastRefreshAt = Date.now();
     try {
       const [channelsRes, globalRes, secRes] = await Promise.all([
         api.listChannels(),
@@ -197,9 +232,52 @@ export class RssMcpApp extends LitElement {
     }
   }
 
-  private async loadChannelDetail(slug: string) {
+  private async refreshData(opts?: { silent?: boolean }) {
+    const silent = opts?.silent ?? true;
+    if (!this.authenticated || this.refreshInFlight) return;
+    if (silent && Date.now() - this.lastRefreshAt < RssMcpApp.MIN_AUTO_REFRESH_GAP_MS) {
+      return;
+    }
+    this.refreshInFlight = true;
+    this.lastRefreshAt = Date.now();
+    try {
+      if (this.section === 'channels') {
+        const channelsRes = await api.listChannels();
+        if (!this.authenticated) return;
+        this.channels = channelsRes.channels;
+        if (this.selectedSlug) {
+          if (this.channels.some((c) => c.slug === this.selectedSlug)) {
+            await this.loadChannelDetail(this.selectedSlug, { silent });
+          } else {
+            this.selectedSlug = null;
+            this.syncHash(true);
+          }
+        }
+      } else if (this.section === 'global') {
+        const globalRes = await api.getGlobalInstructions();
+        if (!this.authenticated) return;
+        this.globalInstructions = globalRes;
+      } else if (this.section === 'oauth') {
+        const secRes = await api.getSecurity();
+        if (!this.authenticated) return;
+        this.securitySettings = secRes.security;
+        this.oauthGrants = secRes.grants;
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        this.resetSessionState();
+      } else if (!silent) {
+        this.handleApiError(err);
+      }
+    } finally {
+      this.refreshInFlight = false;
+    }
+  }
+
+  private async loadChannelDetail(slug: string, opts?: { silent?: boolean }) {
+    const silent = opts?.silent ?? false;
     const seq = (this.detailLoadSeq[slug] = (this.detailLoadSeq[slug] ?? 0) + 1);
-    this.detailLoadingSlug = slug;
+    if (!silent) this.detailLoadingSlug = slug;
     try {
       const detail = await api.getChannelDetail(slug);
       // Drop stale responses (newer request for same slug, or logged out meanwhile).
@@ -208,9 +286,19 @@ export class RssMcpApp extends LitElement {
       this.revisionsBySlug = { ...this.revisionsBySlug, [slug]: detail.revisions };
       this.itemsBySlug = { ...this.itemsBySlug, [slug]: detail.items };
     } catch (err) {
-      this.handleApiError(err);
+      if (err instanceof ApiError && err.status === 404 && this.selectedSlug === slug) {
+        // Channel was renamed or purged externally (e.g. via MCP).
+        this.selectedSlug = null;
+        this.syncHash(true);
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        this.resetSessionState();
+      } else if (!silent) {
+        this.handleApiError(err);
+      }
     } finally {
-      if (this.detailLoadSeq[slug] === seq && this.detailLoadingSlug === slug) {
+      if (!silent && this.detailLoadSeq[slug] === seq && this.detailLoadingSlug === slug) {
         this.detailLoadingSlug = null;
       }
     }
@@ -225,6 +313,7 @@ export class RssMcpApp extends LitElement {
   }
 
   private resetSessionState() {
+    this.stopAutoRefresh();
     this.authenticated = false;
     this.channels = [];
     this.oauthGrants = [];
@@ -248,9 +337,12 @@ export class RssMcpApp extends LitElement {
   }
 
   disconnectedCallback() {
+    this.stopAutoRefresh();
     window.removeEventListener('hashchange', this.handleHashChange);
     window.removeEventListener('keydown', this.handleGlobalKeydown);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    window.removeEventListener('focus', this.handleWindowFocus);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     if (this.snackbarTimer) window.clearTimeout(this.snackbarTimer);
     this.snackbarTimer = undefined;
     for (const id of this.timers) window.clearTimeout(id);
@@ -1407,9 +1499,13 @@ export class RssMcpApp extends LitElement {
   private navigateTo(section: NavSection, slug: string | null = null) {
     if (this.section === section && this.selectedSlug === slug) return;
     this.runWithDirtyGuard(() => {
+      const sectionChanged = this.section !== section;
       this.section = section;
       this.selectedSlug = slug;
       this.syncHash();
+      if (this.authenticated && sectionChanged) {
+        void this.refreshData({ silent: true });
+      }
     });
   }
 
@@ -1509,10 +1605,36 @@ export class RssMcpApp extends LitElement {
   }
 
   private async handleUpdateChannel(
-    e: CustomEvent<{ slug: string; payload: UpdateChannelPayload }>,
+    e: CustomEvent<{
+      slug: string;
+      payload: UpdateChannelPayload;
+      newSlug?: string;
+      configChanged?: boolean;
+    }>,
   ) {
-    const { slug, payload } = e.detail;
+    const { slug, payload, newSlug, configChanged } = e.detail;
     try {
+      if (newSlug && newSlug !== slug) {
+        let updatedVersion: string;
+        if (configChanged) {
+          await api.updateChannel(slug, payload);
+        }
+        const renamed = await api.renameChannel(slug, newSlug);
+        updatedVersion = renamed.version;
+        const { [slug]: _oldRevs, ...restRevs } = this.revisionsBySlug;
+        const { [slug]: _oldItems, ...restItems } = this.itemsBySlug;
+        this.revisionsBySlug = restRevs;
+        this.itemsBySlug = restItems;
+        this.channels = this.channels.map((c) => (c.slug === slug ? renamed.channel : c));
+        this.selectedSlug = renamed.new_slug;
+        this.syncHash();
+        await this.loadChannelDetail(renamed.new_slug);
+        this.showSnackbar(
+          t('toast.renamedChannel', { slug: renamed.new_slug, version: updatedVersion }),
+        );
+        return;
+      }
+
       const { channel: updated, pruned } = await api.updateChannel(slug, payload);
       this.channels = this.channels.map((c) => (c.slug === slug ? updated : c));
       await this.loadChannelDetail(slug);

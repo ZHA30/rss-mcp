@@ -19,6 +19,8 @@ import { api, type RollbackApiResponse } from '../api';
 import { LocaleController, t } from '../i18n';
 import { isSafeHttpUrl } from '../validation';
 
+const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$/;
+
 @customElement('rss-channel-detail-view')
 export class RssChannelDetailView extends LitElement {
   readonly i18n = new LocaleController(this);
@@ -28,6 +30,7 @@ export class RssChannelDetailView extends LitElement {
 
   @query('#rollback-dialog') private rollbackDialog!: MdDialog;
   @query('#archive-dialog') private archiveDialog!: MdDialog;
+  @query('#rename-dialog') private renameDialog!: MdDialog;
 
   @state() private activeTab = 0;
   @state() private itemQuery = '';
@@ -41,6 +44,7 @@ export class RssChannelDetailView extends LitElement {
   private copyTimer: number | undefined;
 
   // Form states
+  @state() private editSlug = '';
   @state() private channelTitle = '';
   @state() private description = '';
   @state() private maxItems = '50';
@@ -51,9 +55,26 @@ export class RssChannelDetailView extends LitElement {
   @state() private ttl = '';
   @state() private instructions = '';
   @state() private errors: Record<string, string> = {};
+  @state() private pendingRename: {
+    newSlug: string;
+    payload: UpdateChannelPayload;
+    configChanged: boolean;
+  } | null = null;
 
   private syncedSlug = '';
   private syncedConfigSig = '';
+  private syncedFormSnapshot: {
+    slug: string;
+    title: string;
+    description: string;
+    max_items: number;
+    language: string;
+    tags: string[];
+    site_url: string | null;
+    image_url: string | null;
+    ttl: number | null;
+    instructions: string | null;
+  } | null = null;
 
   static styles = css`
     *,
@@ -803,38 +824,100 @@ export class RssChannelDetailView extends LitElement {
     });
   }
 
-  public get isDirty(): boolean {
-    if (!this.channel) return false;
+  private currentNormalizedForm() {
     const normalizedTags = this.tagsText
       .split(/[,，\s]+/)
       .map((t) => t.trim())
       .filter(Boolean);
     const currentTtl = this.ttl.trim() === '' ? null : Number(this.ttl.trim());
+    return {
+      slug: this.editSlug.trim().toLowerCase(),
+      title: this.channelTitle.trim(),
+      description: this.description.trim(),
+      max_items: Number(this.maxItems),
+      language: this.language.trim(),
+      tags: normalizedTags,
+      site_url: this.siteUrl.trim() || null,
+      image_url: this.imageUrl.trim() || null,
+      ttl: currentTtl,
+      instructions: this.instructions.trim() || null,
+    };
+  }
+
+  private matchesSnapshot(
+    form: ReturnType<RssChannelDetailView['currentNormalizedForm']>,
+    snap: NonNullable<RssChannelDetailView['syncedFormSnapshot']>,
+  ): boolean {
     return (
-      this.channelTitle.trim() !== this.channel.title ||
-      this.description.trim() !== this.channel.description ||
-      Number(this.maxItems) !== this.channel.max_items ||
-      this.language.trim() !== this.channel.language ||
-      JSON.stringify(normalizedTags) !== JSON.stringify(this.channel.tags) ||
-      (this.siteUrl.trim() || null) !== this.channel.site_url ||
-      (this.imageUrl.trim() || null) !== this.channel.image_url ||
-      currentTtl !== this.channel.ttl ||
-      (this.instructions.trim() || null) !== (this.channel.instructions?.trim() || null)
+      form.slug === snap.slug &&
+      form.title === snap.title &&
+      form.description === snap.description &&
+      form.max_items === snap.max_items &&
+      form.language === snap.language &&
+      JSON.stringify(form.tags) === JSON.stringify(snap.tags) &&
+      form.site_url === snap.site_url &&
+      form.image_url === snap.image_url &&
+      form.ttl === snap.ttl &&
+      form.instructions === snap.instructions
+    );
+  }
+
+  private isConfigChanged(): boolean {
+    if (!this.channel) return false;
+    const form = this.currentNormalizedForm();
+    return (
+      form.title !== this.channel.title ||
+      form.description !== this.channel.description ||
+      form.max_items !== this.channel.max_items ||
+      form.language !== this.channel.language ||
+      JSON.stringify(form.tags) !== JSON.stringify(this.channel.tags) ||
+      form.site_url !== this.channel.site_url ||
+      form.image_url !== this.channel.image_url ||
+      form.ttl !== this.channel.ttl ||
+      form.instructions !== (this.channel.instructions?.trim() || null)
+    );
+  }
+
+  public get isDirty(): boolean {
+    if (!this.channel) return false;
+    return (
+      this.editSlug.trim().toLowerCase() !== this.channel.slug ||
+      this.isConfigChanged()
     );
   }
 
   protected willUpdate(changed: PropertyValues<this>) {
     if (changed.has('channel') && this.channel) {
       const nextSig = this.computeConfigSig(this.channel);
-      if (this.channel.slug !== this.syncedSlug || nextSig !== this.syncedConfigSig) {
+      if (this.channel.slug !== this.syncedSlug || !this.syncedFormSnapshot) {
         this.syncFormFromChannel();
         this.syncedSlug = this.channel.slug;
         this.syncedConfigSig = nextSig;
+      } else if (nextSig !== this.syncedConfigSig) {
+        const form = this.currentNormalizedForm();
+        const userEditedLocally = !this.matchesSnapshot(form, this.syncedFormSnapshot);
+        const incomingSnap = {
+          slug: this.channel.slug,
+          title: this.channel.title,
+          description: this.channel.description,
+          max_items: this.channel.max_items,
+          language: this.channel.language,
+          tags: this.channel.tags,
+          site_url: this.channel.site_url,
+          image_url: this.channel.image_url,
+          ttl: this.channel.ttl,
+          instructions: this.channel.instructions?.trim() || null,
+        };
+        if (!userEditedLocally || this.matchesSnapshot(form, incomingSnap)) {
+          this.syncFormFromChannel();
+          this.syncedConfigSig = nextSig;
+        }
       }
     }
   }
 
   private syncFormFromChannel() {
+    this.editSlug = this.channel.slug;
     this.channelTitle = this.channel.title;
     this.description = this.channel.description;
     this.maxItems = String(this.channel.max_items);
@@ -845,6 +928,19 @@ export class RssChannelDetailView extends LitElement {
     this.ttl = this.channel.ttl !== null ? String(this.channel.ttl) : '';
     this.instructions = this.channel.instructions ?? '';
     this.errors = {};
+    this.pendingRename = null;
+    this.syncedFormSnapshot = {
+      slug: this.channel.slug,
+      title: this.channel.title,
+      description: this.channel.description,
+      max_items: this.channel.max_items,
+      language: this.channel.language,
+      tags: [...this.channel.tags],
+      site_url: this.channel.site_url,
+      image_url: this.channel.image_url,
+      ttl: this.channel.ttl,
+      instructions: this.channel.instructions?.trim() || null,
+    };
   }
 
   connectedCallback() {
@@ -913,12 +1009,14 @@ export class RssChannelDetailView extends LitElement {
 
   private async handleSaveConfig() {
     const errs: Record<string, string> = {};
+    const nextSlug = this.editSlug.trim().toLowerCase();
     const title = this.channelTitle.trim();
     const description = this.description.trim();
     const maxItemsNum = Number(this.maxItems);
     const language = this.language.trim();
     const trimmedInst = this.instructions.trim();
 
+    if (!SLUG_REGEX.test(nextSlug)) errs.slug = t('create.errSlug');
     if (!title || title.length > 200) errs.title = t('create.errTitle');
     if (!description || description.length > 1000) errs.description = t('create.errDesc');
     if (!Number.isInteger(maxItemsNum) || maxItemsNum < 1 || maxItemsNum > 500) {
@@ -973,9 +1071,39 @@ export class RssChannelDetailView extends LitElement {
       instructions: trimmedInst || null,
     };
 
+    const slugChanged = nextSlug !== this.channel.slug;
+    if (slugChanged) {
+      this.pendingRename = {
+        newSlug: nextSlug,
+        payload,
+        configChanged: this.isConfigChanged(),
+      };
+      this.renameDialog?.show();
+      return;
+    }
+
     this.dispatchEvent(
       new CustomEvent('update-channel', {
         detail: { slug: this.channel.slug, payload },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  private confirmRename() {
+    const pending = this.pendingRename;
+    if (!pending) return;
+    this.renameDialog?.close();
+    this.pendingRename = null;
+    this.dispatchEvent(
+      new CustomEvent('update-channel', {
+        detail: {
+          slug: this.channel.slug,
+          payload: pending.payload,
+          newSlug: pending.newSlug,
+          configChanged: pending.configChanged,
+        },
         bubbles: true,
         composed: true,
       }),
@@ -1169,6 +1297,16 @@ export class RssChannelDetailView extends LitElement {
                 ${t('rev.pruned', { n: rev.item_counts.pruned })}
               </span>`
             : null}
+        </div>
+      `;
+    }
+
+    if (rev.action === 'update_channel' && rev.renamed_from && rev.renamed_to) {
+      return html`
+        <div class="rev-badges">
+          <span class="rev-badge rev-badge--update mono">
+            ${t('rev.renamedTo', { from: rev.renamed_from, to: rev.renamed_to })}
+          </span>
         </div>
       `;
     }
@@ -1374,6 +1512,7 @@ export class RssChannelDetailView extends LitElement {
                     <h2 class="section-title">${t('detail.sectionBasic')}</h2>
                     <div class="form-grid">
                       <md-outlined-text-field
+                        class="full"
                         label=${t('create.title')}
                         ?required=${true}
                         .value=${this.channelTitle}
@@ -1382,6 +1521,18 @@ export class RssChannelDetailView extends LitElement {
                         .errorText=${this.errors.title ?? ''}
                         @input=${(e: Event) =>
                           (this.channelTitle = (e.target as HTMLInputElement).value)}
+                      ></md-outlined-text-field>
+
+                      <md-outlined-text-field
+                        class="mono-field"
+                        label=${t('create.slug')}
+                        ?required=${true}
+                        .value=${this.editSlug}
+                        ?disabled=${isArchived}
+                        ?error=${Boolean(this.errors.slug)}
+                        .errorText=${this.errors.slug ?? ''}
+                        @input=${(e: Event) =>
+                          (this.editSlug = (e.target as HTMLInputElement).value)}
                       ></md-outlined-text-field>
 
                       <md-outlined-text-field
@@ -1721,6 +1872,31 @@ export class RssChannelDetailView extends LitElement {
             }}
           >
             ${t('common.archive')}
+          </md-filled-button>
+        </div>
+      </md-dialog>
+
+      <md-dialog id="rename-dialog">
+        <div slot="headline">${t('detail.renameHeadline')}</div>
+        <div slot="content">
+          ${this.pendingRename
+            ? t('detail.renameContent', {
+                from: this.channel.slug,
+                to: this.pendingRename.newSlug,
+              })
+            : ''}
+        </div>
+        <div slot="actions">
+          <md-outlined-button
+            @click=${() => {
+              this.pendingRename = null;
+              this.renameDialog?.close();
+            }}
+          >
+            ${t('common.cancel')}
+          </md-outlined-button>
+          <md-filled-button class="danger-btn" @click=${this.confirmRename}>
+            ${t('detail.renameConfirm')}
           </md-filled-button>
         </div>
       </md-dialog>
