@@ -175,33 +175,28 @@ export async function listChannels(
 
   const slugs = filtered.map((ch) => ch.slug);
   const titlesBySlug = new Map<string, string[]>();
-  for (const slugChunk of chunk(slugs, 90)) {
-    const { results: recentRows } = await db
-      .prepare(
-        `SELECT channel_slug, title
-         FROM (
-           SELECT
-             channel_slug,
-             title,
-             ROW_NUMBER() OVER (
-               PARTITION BY channel_slug
-               ORDER BY published_at DESC, id DESC
-             ) AS rn
+  for (const slugChunk of chunk(slugs, 50)) {
+    const stmts = slugChunk.map((slug) =>
+      db
+        .prepare(
+          `SELECT channel_slug, title
            FROM items
-           WHERE channel_slug IN (${slugChunk.map(() => '?').join(', ')})
-         )
-         WHERE rn <= 3
-         ORDER BY channel_slug ASC, rn ASC`,
-      )
-      .bind(...slugChunk)
-      .all<{ channel_slug: string; title: string }>();
-    for (const row of recentRows) {
-      let list = titlesBySlug.get(row.channel_slug);
-      if (!list) {
-        list = [];
-        titlesBySlug.set(row.channel_slug, list);
+           WHERE channel_slug = ?
+           ORDER BY published_at DESC, id DESC
+           LIMIT 3`,
+        )
+        .bind(slug),
+    );
+    const batchResults = await db.batch<{ channel_slug: string; title: string }>(stmts);
+    for (const res of batchResults) {
+      for (const row of res.results) {
+        let list = titlesBySlug.get(row.channel_slug);
+        if (!list) {
+          list = [];
+          titlesBySlug.set(row.channel_slug, list);
+        }
+        list.push(row.title);
       }
-      list.push(row.title);
     }
   }
 

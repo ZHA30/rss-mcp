@@ -137,6 +137,17 @@ describe('HTTP health and MCP auth', () => {
     expect(authRes.body.result).toMatchObject({
       serverInfo: { name: 'rss-mcp', version: '0.1.0' },
     });
+
+    // Stateless JSON-response mode rejects GET /mcp SSE probes cleanly to avoid hanging connections.
+    const getMcp = await SELF.fetch(`${ORIGIN}/mcp`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${MCP_TOKEN}`,
+        Accept: 'text/event-stream',
+      },
+    });
+    expect(getMcp.status).toBe(405);
+    expect(getMcp.headers.get('Allow')).toBe('POST, DELETE, OPTIONS');
   });
 });
 

@@ -115,6 +115,12 @@ app.on(['GET', 'HEAD'], '/favicon.svg', (c) => {
 
 // Stateless Streamable HTTP MCP endpoint
 app.all('/mcp', bearerAuthMiddleware, async (c) => {
+  if (c.req.method === 'GET') {
+    // Stateless JSON-response mode does not keep server-initiated SSE streams open.
+    return c.json({ error: 'Method Not Allowed' }, 405, {
+      Allow: 'POST, DELETE, OPTIONS',
+    });
+  }
   await ensureSchema(c.env.DB);
   const origin = new URL(c.req.url).origin;
   const server = createMcpServer(c.env, origin);
