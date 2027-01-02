@@ -73,6 +73,7 @@ const ALLOWED_ATTRIBUTES: Record<string, string[]> = {
   open: ['details'],
   colspan: ['td', 'th'],
   rowspan: ['td', 'th'],
+  align: ['td', 'th'],
   start: ['ol'],
   id: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'div', 'span', 'a'],
 };
@@ -83,8 +84,8 @@ const ALLOWED_ATTRS_BY_TAG: Record<string, ReadonlySet<string>> = {
   code: new Set(['class']),
   source: new Set(['srcset', 'type', 'media']),
   details: new Set(['open']),
-  td: new Set(['colspan', 'rowspan']),
-  th: new Set(['colspan', 'rowspan']),
+  td: new Set(['colspan', 'rowspan', 'align']),
+  th: new Set(['colspan', 'rowspan', 'align']),
   ol: new Set(['start']),
   h1: new Set(['id']),
   h2: new Set(['id']),
@@ -101,8 +102,68 @@ const ALLOWED_ATTRS_BY_TAG: Record<string, ReadonlySet<string>> = {
 const SAFE_CODE_CLASS_RE = /^language-[a-z0-9_+-]+$/i;
 const SAFE_ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const SAFE_SRCSET_DESCRIPTOR_RE = /^(?:[1-9]\d*w|(?:\d+(?:\.\d+)?|\.\d+)x)$/i;
+const SAFE_TABLE_ALIGN_VALUES = new Set(['left', 'center', 'right']);
 const ROOT_WRAPPER_TAG = 'rss-mcp-root';
 const ROOT_WRAPPER_STRIP_RE = /<\/?rss-mcp-root\b[^>]*>/gi;
+
+// CJK and full-width punctuation that blocks CommonMark flanking delimiters
+// when adjacent to CJK/alphanumeric text (e.g. "**注意：**内容", "内容**「引用」**内容").
+const CJK_PUNCT_CLASS =
+  '\\u2010-\\u2027\\u2030-\\u205E\\u3001-\\u303F\\uFE30-\\uFE6F\\uFF01-\\uFF0F\\uFF1A-\\uFF20\\uFF3B-\\uFF40\\uFF5B-\\uFF65';
+const CJK_OPENING_DELIM_RE = new RegExp(
+  `(?<=[\\p{L}\\p{N}])(?<!\\\\)(\\*{1,3}|~~)([${CJK_PUNCT_CLASS}])`,
+  'gu',
+);
+const CJK_CLOSING_DELIM_RE = new RegExp(
+  `([${CJK_PUNCT_CLASS}])(?<!\\\\)(\\*{1,3}|~~)(?=[\\p{L}\\p{N}])`,
+  'gu',
+);
+const PROTECTED_CODE_RE =
+  /(^|\n)([ ]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ ]{0,3}\3[ \t]*(?=\n|$)|$))|(`+)([\s\S]*?)\4/g;
+
+function pickSentinel(input: string): string {
+  for (let code = 0xe000; code <= 0xe0ff; code++) {
+    const ch = String.fromCharCode(code);
+    if (!input.includes(ch)) return ch;
+  }
+  return '\uE000';
+}
+
+function preprocessCjkEmphasis(md: string): { text: string; sentinel: string | null } {
+  // Fast path: skip if no emphasis/strikethrough delimiters exist.
+  if (!md.includes('*') && !md.includes('~')) {
+    return { text: md, sentinel: null };
+  }
+
+  const sentinel = pickSentinel(md);
+  let changed = false;
+
+  const transformProse = (segment: string): string => {
+    if (!segment.includes('*') && !segment.includes('~')) return segment;
+    const next = segment
+      .replace(CJK_OPENING_DELIM_RE, `$1${sentinel}$2`)
+      .replace(CJK_CLOSING_DELIM_RE, `$1${sentinel}$2`);
+    if (next !== segment) changed = true;
+    return next;
+  };
+
+  let out = '';
+  let lastIndex = 0;
+  PROTECTED_CODE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PROTECTED_CODE_RE.exec(md)) !== null) {
+    if (match.index > lastIndex) {
+      out += transformProse(md.slice(lastIndex, match.index));
+    }
+    out += match[0];
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < md.length) {
+    out += transformProse(md.slice(lastIndex));
+  }
+
+  return { text: out, sentinel: changed ? sentinel : null };
+}
 
 function escapeAttrValue(value: string): string {
   return value
@@ -381,6 +442,11 @@ function enforceAttributesAndUrls(baseUrl: URL | null): (doc: Node) => Node {
             if (safe !== null) {
               nextAttrs[key] = safe;
             }
+          } else if ((el.name === 'td' || el.name === 'th') && key === 'align') {
+            const normalized = rawVal.trim().toLowerCase();
+            if (SAFE_TABLE_ALIGN_VALUES.has(normalized)) {
+              nextAttrs.align = normalized;
+            }
           } else if (el.name === 'ol' && key === 'start') {
             const safe = parseBoundedInt(rawVal, -1000000, 1000000);
             if (safe !== null) {
@@ -431,7 +497,11 @@ export async function renderMarkdownToSafeHtml(
   md: string,
   baseUrl?: string,
 ): Promise<string> {
-  const rawHtml = await marked.parse(md);
+  const { text, sentinel } = preprocessCjkEmphasis(md);
+  let rawHtml = await marked.parse(text);
+  if (sentinel) {
+    rawHtml = rawHtml.split(sentinel).join('');
+  }
   return sanitizeHtml(rawHtml, baseUrl);
 }
 

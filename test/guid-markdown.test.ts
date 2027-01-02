@@ -221,6 +221,52 @@ describe('renderMarkdownToSafeHtml', () => {
     expect(html).toContain('alt="&quot; onerror=&quot;alert(1)"');
     expect(html).not.toContain('onerror="alert(1)"');
   });
+
+  it('renders CJK emphasis and strikethrough adjacent to CJK punctuation without leaking sentinels or touching code', async () => {
+    const md = [
+      '**核心结论：**这是正文。',
+      '**（测试）**内容与*斜体：*说明，以及~~删除：~~旧方案。',
+      '发布了**「某某模型」**的新版本，支持***「重点」***标注。',
+      '行内代码 `**注意：**内容` 与代码块不应被改写：',
+      '',
+      '```txt',
+      '**注意：**内容',
+      '内容**「引用」**内容',
+      '```',
+    ].join('\n');
+
+    const html = await renderMarkdownToSafeHtml(md);
+
+    expect(html).toContain('<strong>核心结论：</strong>这是正文。');
+    expect(html).toContain('<strong>（测试）</strong>内容与<em>斜体：</em>说明，以及<del>删除：</del>旧方案。');
+    expect(html).toContain('发布了<strong>「某某模型」</strong>的新版本，支持<em><strong>「重点」</strong></em>标注。');
+    expect(html).toContain('<code>**注意：**内容</code>');
+    expect(html).toContain('<code class="language-txt">**注意：**内容\n内容**「引用」**内容\n</code>');
+    expect(html).not.toContain('\uE000');
+  });
+
+  it('preserves valid table cell alignment while stripping invalid align values', async () => {
+    const md = [
+      '| Item | Score | Note |',
+      '| :--- | :---: | ---: |',
+      '| A | 100 | ok |',
+    ].join('\n');
+
+    const html = await renderMarkdownToSafeHtml(md);
+    expect(html).toContain('<th align="left">Item</th>');
+    expect(html).toContain('<th align="center">Score</th>');
+    expect(html).toContain('<th align="right">Note</th>');
+    expect(html).toContain('<td align="left">A</td>');
+    expect(html).toContain('<td align="center">100</td>');
+    expect(html).toContain('<td align="right">ok</td>');
+
+    const dirty = await sanitizeHtml(
+      '<table><tr><th align="CENTER">H</th><td align="justify">J</td><td align="evil">E</td></tr></table>',
+    );
+    expect(dirty).toContain('<th align="center">H</th>');
+    expect(dirty).toContain('<td>J</td>');
+    expect(dirty).toContain('<td>E</td>');
+  });
 });
 
 describe('sanitizeHtml', () => {

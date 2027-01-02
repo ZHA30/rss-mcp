@@ -207,7 +207,7 @@ const publishItemSchema = z
       .min(1)
       .optional()
       .describe(
-        'Item body in Markdown (converted to sanitized HTML). Provide exactly one of content_md or content_html.',
+        'Item body in RSS-safe Markdown (converted to sanitized HTML). Supported: headings, paragraphs, bold/italic/strikethrough, links, images, lists, blockquotes, code blocks/inline code, tables (with alignment), and horizontal rules. Avoid task lists, in-page anchors, footnotes, math, and raw HTML (degraded if present). Provide exactly one of content_md or content_html.',
       ),
     content_html: z
       .string()
